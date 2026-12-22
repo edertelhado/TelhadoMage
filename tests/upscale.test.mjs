@@ -1,7 +1,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import {
-  UINT_SCALE, MAX_INPUT_SIDE, scaledInputSize, planTiles
+  UINT_SCALE, MAX_INPUT_SIDE, scaledInputSize, planTiles, needsUpscale
 } from '../src/renderer/src/lib/upscaleTiles.js'
 
 test('escala 4x: imagem pequena passa inteira, sem redução', () => {
@@ -10,9 +10,21 @@ test('escala 4x: imagem pequena passa inteira, sem redução', () => {
 })
 
 test('tetos: maior lado limitado, proporção mantida', () => {
-  assert.deepEqual(scaledInputSize(4000, 3000), { w: 1024, h: 768 })
-  assert.deepEqual(scaledInputSize(300, 4000), { w: 77, h: 1024 })
-  assert.deepEqual(scaledInputSize(MAX_INPUT_SIDE, 10), { w: 1024, h: 10 })
+  assert.deepEqual(scaledInputSize(4000, 3000), { w: 1280, h: 960 })
+  assert.deepEqual(scaledInputSize(300, 4000), { w: 96, h: 1280 })
+  assert.deepEqual(scaledInputSize(MAX_INPUT_SIDE, 10), { w: 1280, h: 10 })
+})
+
+test('needsUpscale: fonte que já resolve a impressão não é degradada', () => {
+  // pin 44mm a 300 DPI ≈ 605px; fonte de 1600px já resolve com folga
+  assert.equal(needsUpscale(1600, 605), false)
+  assert.equal(needsUpscale(700, 605), true)
+  // foto 20x30 ≈ 3685px: fonte de 2000px ainda precisa
+  assert.equal(needsUpscale(2000, 3685), true)
+  assert.equal(needsUpscale(5000, 3685), false)
+  // sem alvo: teto absoluto
+  assert.equal(needsUpscale(3000, null), false)
+  assert.equal(needsUpscale(1000, null), true)
 })
 
 test('tiles: imagem menor que o tile vira um tile só, sem crop', () => {

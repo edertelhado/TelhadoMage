@@ -12,11 +12,11 @@
 
 import modelUrl from './models/realesr-general-x4v3-dn50-fp16w.onnx?url'
 import {
-  UINT_SCALE, MAX_INPUT_SIDE, ALREADY_SHARP_SIDE, TILE_SIZE, TILE_OVERLAP,
-  scaledInputSize, planTiles
+  UINT_SCALE, MAX_INPUT_SIDE, TILE_SIZE, TILE_OVERLAP,
+  scaledInputSize, planTiles, needsUpscale
 } from './upscaleTiles.js'
 
-export { ALREADY_SHARP_SIDE }
+export { needsUpscale }
 
 const ORT_VERSION = '1.21.0'
 const ORT_CDN = `https://cdn.jsdelivr.net/npm/onnxruntime-web@${ORT_VERSION}/dist`
@@ -85,20 +85,25 @@ function canvasOf(w, h) {
 }
 
 // Amplia a imagem (blob) em até 4x. Progresso por tile (0–100).
-// Lança erro com code === 'ALREADY_SHARP' se a imagem já é grande o bastante
-// (ampliar exigiria reduzi-la antes, o que pioraria a impressão).
-export async function upscaleImageBlob(sourceBlob, onProgress) {
+// `targetLongestPx` = lado maior necessário na impressão (300 DPI no tamanho
+// do molde): se a fonte já resolve esse tamanho, ampliar só degradaria
+// (reduzir → IA suaviza → resultado "ceroso" pior que o original). Nesses
+// casos lança erro com code === 'ALREADY_SHARP' e a UI mantém a original.
+export async function upscaleImageBlob(sourceBlob, onProgress, targetLongestPx = null) {
   const bitmap = await decodeBitmap(sourceBlob)
   const srcW = bitmap.width
   const srcH = bitmap.height
-  if (Math.max(srcW, srcH) > ALREADY_SHARP_SIDE) {
+  if (!needsUpscale(Math.max(srcW, srcH), targetLongestPx)) {
     const err = new Error('Imagem já está em alta resolução')
     err.code = 'ALREADY_SHARP'
     throw err
   }
 
   // Entrada limitada: teto de pixels processados pela IA nesta máquina.
-  const { w: inW, h: inH } = scaledInputSize(srcW, srcH, MAX_INPUT_SIDE)
+  // Nunca reduz abaixo do necessário para a impressão quando dá para
+  // processar no tamanho nativo dentro do teto.
+  const cap = Math.max(1024, Math.min(targetLongestPx || MAX_INPUT_SIDE, MAX_INPUT_SIDE))
+  const { w: inW, h: inH } = scaledInputSize(srcW, srcH, cap)
   const input = canvasOf(inW, inH)
   const ictx = input.getContext('2d')
   ictx.fillStyle = '#ffffff'

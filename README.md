@@ -38,9 +38,9 @@ npm run build:win     # instalador NSIS (.exe) — requer Wine no Linux, ou rode
 - **Editor** (Fabric.js) por imagem: mover, zoom, girar, filtros (P&B, sépia,
   inverter, brilho/contraste), remoção de fundo local
   (`@imgly/background-removal`, WASM na CPU — baixa o modelo na 1ª vez e depois
-  funciona offline), **endireitar foto torta** (arrastar os 4 cantos sobre os
-  cantos da foto na imagem; perspectiva corrigida por homografia e fundo dos
-  cantos completado — desfocado, espelhado ou branco — sem baixar modelo),
+  funciona offline), **completar fundo** (quando a foto não cobre o pin/foto
+  inteiro — ex.: afastar para caber a pessoa — as bordas são preenchidas com
+  a própria foto desfocada/espelhada em vez de branco; sem baixar modelo),
   **ampliação de qualidade com IA** (Real-ESRGAN
   general-x4v3 em ONNX/WASM na CPU, 4× — modelo de 2,4 MB empacotado no app,
   runtime baixado só no 1º uso; ver abaixo) e figurinhas PNG/SVG com
@@ -66,33 +66,30 @@ npm run build:win     # instalador NSIS (.exe) — requer Wine no Linux, ou rode
 - Runtime: `onnxruntime-web` 1.21.0 (MIT, já usado pelo background-removal),
   WASM na CPU com no máximo 4 threads; o `.wasm` é baixado de CDN pinado na
   1ª vez e fica em cache — o instalador cresce só os 2,4 MB do modelo.
-- Tetos por hardware modesto: entrada limitada a 1024px no maior lado
-  (saída 4096px, acima do necessário a 300 DPI), tiles de 256px com margem
-  de 16px, e imagens com lado > 2600px são recusadas (já estão nítidas).
+- Consciente da impressão: o alvo é o lado do molde a 300 DPI — fonte que
+  já resolve esse tamanho é recusada (ampliar degradaria: reduzir + IA
+  suaviza). Entrada limitada a 1280px (tiles de 256px, margem de 16px).
 
 Descartados: Real-ESRGAN x4plus (67 MB, RRDBNet pesado para CPU), SwinIR
 (transformer, lento no WASM e treinado só para degradação bicúbica),
 Stable Diffusion x4 Upscaler (~centenas de MB, licença restritiva) e
 FSRCNN/ESPCN (KBs, mas qualidade visivelmente inferior em fotos).
 
-## Endireitar e completar o fundo
+## Completar o fundo (bordas do pin/foto)
 
-Sem modelo de IA, de propósito: foto fora de esquadro é um problema de
-**geometria**, não de geração. O usuário arrasta os 4 cantos (TL/TR/BR/BL)
-sobre os cantos do objeto/foto dentro da imagem; `perspective.js` resolve a
-homografia e faz o warp inverso com amostragem bilinear. Os triângulos que
-sobram são completados sobre a imagem já endireitada: fundo **desfocado**
-da própria foto (padrão de apps de foto), **espelhado** a partir das bordas
-do conteúdo ou **branco**. Instantâneo, offline, zero download.
+Sem modelo de IA, de propósito: quando o enquadramento não cobre o molde
+inteiro (típico do pin redondo ao afastar o zoom para caber a pessoa), as
+áreas descobertas são preenchidas com a própria foto em modo "cobrir":
+**desfocada** (padrão de apps de foto), **espelhada** nas bordas ou
+**branco**. Vale na prévia do editor e na impressão 300 DPI. Instantâneo,
+offline, zero download.
 
-Modelo de inpainting avaliado para uma fase futura opcional: **MI-GAN**
-(MIT código e pesos, ONNX de ~14 MB fp16 / ~28 MB fp32, ~1s por crop 512²
-no WASM, treinado em Places2) preencheria a máscara transparente que o warp
-já produz, com textura inventada em vez de espelho/blur. Descartado por ora:
-exige download+cache de dezenas de MB e pode inventar conteúdo errado em
-cantos com rosto/objeto encostando. **LaMa** (208 MB) é pesado demais.
-Modelos de difusão (Stable Diffusion inpainting/outpainting) são centenas
-de MB+ e têm licença mais restritiva — fora do perfil "leve" do app.
+Modelo de inpainting/outpainting avaliado para fase futura opcional:
+**MI-GAN** (MIT código e pesos, ONNX de ~14 MB fp16 / ~28 MB fp32, ~1s por
+crop 512² no WASM, treinado em Places2) inventaria textura nas bordas em
+vez de espelho/blur. Adiando: download+cache de dezenas de MB e pode
+inventar conteúdo errado encostando em rosto/objeto. **LaMa** (208 MB) é
+pesado demais; modelos de difusão idem, com licença mais restritiva.
 
 ## Estrutura
 

@@ -10,10 +10,18 @@
 // 300 DPI precisa) e imagens já enormes nem passam pela IA.
 
 export const UINT_SCALE = 4
-export const MAX_INPUT_SIDE = 1024
+export const MAX_INPUT_SIDE = 1280
 export const ALREADY_SHARP_SIDE = 2600
 export const TILE_SIZE = 256
 export const TILE_OVERLAP = 16
+
+// A imagem já resolve a impressão? `targetLongestPx` = lado maior necessário
+// em pixels no tamanho real (300 DPI). Margem de 25% para zoom leve no editor.
+// Sem alvo (uso genérico), vale o teto absoluto ALREADY_SHARP_SIDE.
+export function needsUpscale(srcLongestPx, targetLongestPx) {
+  if (targetLongestPx && targetLongestPx > 0) return srcLongestPx < targetLongestPx * 1.25
+  return srcLongestPx <= ALREADY_SHARP_SIDE
+}
 
 // Redimensiona (só para baixo) para caber em maxSide no maior lado.
 export function scaledInputSize(width, height, maxSide = MAX_INPUT_SIDE) {

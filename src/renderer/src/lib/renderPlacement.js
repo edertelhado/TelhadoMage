@@ -3,6 +3,7 @@
 // zoom/offX/offY/rotação relativos ao quadro externo, filtro, figurinhas.
 
 import { cutSizeMm } from './presets.js'
+import { fillUnderlayCanvas } from './fillBackground.js'
 
 const imgCache = new Map()
 
@@ -37,7 +38,7 @@ export function defaultEdit() {
     filter: 'none', brightness: 0, contrast: 0,
     useBgRemoved: false, bgRemovedUrl: null,
     useUpscaled: false, upscaledUrl: null,
-    useStraightened: false, straightenedUrl: null,
+    fillMode: 'blur',
     stickers: []
   }
 }
@@ -67,9 +68,23 @@ export async function renderPlacementDataUrl({ format, image, cutOffsetMm = 0.6 
 
   const src = edit.useBgRemoved && edit.bgRemovedUrl ? edit.bgRemovedUrl
     : edit.useUpscaled && edit.upscaledUrl ? edit.upscaledUrl
-    : edit.useStraightened && edit.straightenedUrl ? edit.straightenedUrl
     : image.url
   const main = await loadImageEl(src)
+
+  // Fundo completado: se o enquadramento (zoom/off/rotação) não cobre o
+  // molde inteiro — típico do pin ao afastar pra caber a pessoa — as áreas
+  // descobertas mostram a foto desfocada/espelhada em vez de branco.
+  if (edit.fillMode && edit.fillMode !== 'white') {
+    try {
+      const under = fillUnderlayCanvas(main, W, H, edit.fillMode)
+      if (under) {
+        ctx.save()
+        ctx.filter = cssFilterString(edit)
+        ctx.drawImage(under, 0, 0, W, H)
+        ctx.restore()
+      }
+    } catch { /* fundo falhou: segue com o branco */ }
+  }
   const base = Math.max(W / main.naturalWidth, H / main.naturalHeight) * (edit.zoom || 1)
   const dw = main.naturalWidth * base
   const dh = main.naturalHeight * base
