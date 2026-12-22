@@ -1,4 +1,5 @@
-// Upscale local com IA (4xNomosUni SPAN, ONNX em WASM na CPU).
+// Upscale local com IA (4xNomosUni SPAN, ONNX — WebGPU quando há GPU,
+// senão WASM na CPU).
 //
 // Modelo: SPAN (~430k parâmetros) treinado com degradação JPEG real,
 // exportado em ONNX de entrada fixa 256×256 (1,7 MB, SHA-256 no README),
@@ -25,42 +26,80 @@ export { needsUpscale }
 const ORT_VERSION = '1.21.0'
 const ORT_CDN = `https://cdn.jsdelivr.net/npm/onnxruntime-web@${ORT_VERSION}/dist`
 
-let sessionPromise = null
-
-async function getSession() {
-  if (!sessionPromise) {
-    sessionPromise = (async () => {
-      const ort = (await import('onnxruntime-web')).default
-      // NÃO apontar wasmPaths para URLs https: o import() dinâmico de módulo
-      // HTTPS falha a partir da página file:// do app empacotado (funciona
-      // no dev server). Baixar como blob e usar blob: — mesmo padrão do
-      // @imgly/background-removal.
-      const [wasmRes, mjsRes] = await Promise.all([
-        fetch(`${ORT_CDN}/ort-wasm-simd-threaded.wasm`),
-        fetch(`${ORT_CDN}/ort-wasm-simd-threaded.mjs`)
-      ])
-      if (!wasmRes.ok || !mjsRes.ok) {
-        throw new Error('Não foi possível baixar o runtime de IA. Verifique a conexão e tente de novo.')
-      }
-      const wasmBlob = await wasmRes.blob()
-      const mjsBlob = await mjsRes.blob()
-      ort.env.wasm.wasmPaths = {
-        wasm: URL.createObjectURL(wasmBlob),
-        mjs: URL.createObjectURL(mjsBlob)
-      }
-      // Teto de threads para não disputar a máquina inteira; sem
-      // SharedArrayBuffer (página não cross-origin isolated) o próprio
-      // ort cai para 1 thread sozinho.
-      ort.env.wasm.numThreads = Math.min(4, navigator.hardwareConcurrency || 1)
+let modelBufferPromise = null
+function getModelBuffer() {
+  if (!modelBufferPromise) {
+    modelBufferPromise = (async () => {
       const res = await fetch(modelUrl)
       if (!res.ok) throw new Error(`Falha ao carregar o modelo (${res.status})`)
-      const model = await res.arrayBuffer()
-      return { ort, session: await ort.InferenceSession.create(model, { executionProviders: ['wasm'] }) }
+      return res.arrayBuffer()
     })()
-    // Sessão que falhou não fica cacheada: próxima tentativa refaz.
-    sessionPromise.catch(() => { sessionPromise = null })
+    modelBufferPromise.catch(() => { modelBufferPromise = null })
   }
-  return sessionPromise
+  return modelBufferPromise
+}
+
+// Baixa o runtime do ort-web como BLOBS e devolve URLs blob:: NÃO apontar
+// wasmPaths para URLs https — o import() dinâmico de módulo HTTPS falha a
+// partir da página file:// do app empacotado (funciona no dev server).
+// Mesmo padrão do @imgly/background-removal.
+async function blobWasmPaths(base) {
+  const [wasmRes, mjsRes] = await Promise.all([
+    fetch(`${ORT_CDN}/${base}.wasm`),
+    fetch(`${ORT_CDN}/${base}.mjs`)
+  ])
+  if (!wasmRes.ok || !mjsRes.ok) {
+    throw new Error('Não foi possível baixar o runtime de IA. Verifique a conexão e tente de novo.')
+  }
+  return { wasm: URL.createObjectURL(await wasmRes.blob()), mjs: URL.createObjectURL(await mjsRes.blob()) }
+}
+
+let wasmSessionPromise = null
+function getWasmSession() {
+  if (!wasmSessionPromise) {
+    wasmSessionPromise = (async () => {
+      const ort = (await import('onnxruntime-web')).default
+      ort.env.wasm.wasmPaths = await blobWasmPaths('ort-wasm-simd-threaded')
+      // Teto de threads; sem SharedArrayBuffer o ort cai para 1 sozinho.
+      ort.env.wasm.numThreads = Math.min(4, navigator.hardwareConcurrency || 1)
+      const model = await getModelBuffer()
+      const session = await ort.InferenceSession.create(model, { executionProviders: ['wasm'] })
+      return { ort, session, kind: 'wasm' }
+    })()
+    wasmSessionPromise.catch(() => { wasmSessionPromise = null })
+  }
+  return wasmSessionPromise
+}
+
+let webgpuSessionPromise = null
+let webgpuBroken = false
+function markWebgpuBroken() {
+  webgpuBroken = true
+  webgpuSessionPromise = null
+}
+
+// GPU quando disponível (Intel integrada basta: ~1,9s/tile no WASM vira
+// dezenas de ms na GPU). Qualquer falha — adapter ausente, kernel que o
+// JSEP não gera, download do runtime JSEP — cai para o WASM.
+async function getSession() {
+  if (!webgpuBroken) {
+    try {
+      if (!webgpuSessionPromise) {
+        webgpuSessionPromise = (async () => {
+          const ort = (await import('onnxruntime-web/webgpu')).default
+          ort.env.wasm.wasmPaths = await blobWasmPaths('ort-wasm-simd-threaded.jsep')
+          const model = await getModelBuffer()
+          const session = await ort.InferenceSession.create(model, { executionProviders: ['webgpu'] })
+          return { ort, session, kind: 'webgpu' }
+        })()
+        webgpuSessionPromise.catch(() => { webgpuSessionPromise = null })
+      }
+      return await webgpuSessionPromise
+    } catch {
+      markWebgpuBroken()
+    }
+  }
+  return getWasmSession()
 }
 
 async function decodeBitmap(blob) {
@@ -88,35 +127,7 @@ function canvasOf(w, h) {
   return c
 }
 
-// Amplia a imagem (blob) em até 4x. Progresso por tile (0–100).
-// `targetLongestPx` = lado maior necessário na impressão (300 DPI no tamanho
-// do molde): se a fonte já resolve esse tamanho, ampliar só degradaria
-// (reduzir → IA suaviza → resultado "ceroso" pior que o original). Nesses
-// casos lança erro com code === 'ALREADY_SHARP' e a UI mantém a original.
-export async function upscaleImageBlob(sourceBlob, onProgress, targetLongestPx = null) {
-  const bitmap = await decodeBitmap(sourceBlob)
-  const srcW = bitmap.width
-  const srcH = bitmap.height
-  if (!needsUpscale(Math.max(srcW, srcH), targetLongestPx)) {
-    const err = new Error('Imagem já está em alta resolução')
-    err.code = 'ALREADY_SHARP'
-    throw err
-  }
-
-  // Entrada limitada: teto de lado e de pixels (≈30s no WASM) nesta máquina.
-  // Nunca reduz abaixo do necessário para a impressão quando dá para
-  // processar no tamanho nativo dentro dos tetos.
-  const cap = Math.max(1024, Math.min(targetLongestPx || MAX_INPUT_SIDE, MAX_INPUT_SIDE))
-  const { w: inW, h: inH } = fitInputSize(srcW, srcH, cap)
-  const input = canvasOf(inW, inH)
-  const ictx = input.getContext('2d')
-  ictx.fillStyle = '#ffffff'
-  ictx.fillRect(0, 0, inW, inH)
-  ictx.imageSmoothingEnabled = true
-  ictx.imageSmoothingQuality = 'high'
-  ictx.drawImage(bitmap, 0, 0, inW, inH)
-
-  const { ort, session } = await getSession()
+async function runTiles(ort, session, input, inW, inH, onProgress) {
   const inputName = session.inputNames[0]
   const out = canvasOf(inW * UINT_SCALE, inH * UINT_SCALE)
   const octx = out.getContext('2d')
@@ -179,4 +190,45 @@ export async function upscaleImageBlob(sourceBlob, onProgress, targetLongestPx =
     out.toBlob((b) => (b ? resolve(b) : reject(new Error('Falha ao gerar a imagem ampliada'))), 'image/png')
   })
   return URL.createObjectURL(blob)
+}
+
+// Amplia a imagem (blob) em até 4x. Progresso por tile (0–100).
+// `targetLongestPx` = lado maior necessário na impressão (300 DPI no tamanho
+// do molde): se a fonte já resolve esse tamanho, ampliar só degradaria
+// (reduzir → IA suaviza → resultado "ceroso" pior que o original). Nesses
+// casos lança erro com code === 'ALREADY_SHARP' e a UI mantém a original.
+export async function upscaleImageBlob(sourceBlob, onProgress, targetLongestPx = null) {
+  const bitmap = await decodeBitmap(sourceBlob)
+  const srcW = bitmap.width
+  const srcH = bitmap.height
+  if (!needsUpscale(Math.max(srcW, srcH), targetLongestPx)) {
+    const err = new Error('Imagem já está em alta resolução')
+    err.code = 'ALREADY_SHARP'
+    throw err
+  }
+
+  // Entrada limitada: teto de lado e de pixels (≈30s no WASM) nesta máquina.
+  // Nunca reduz abaixo do necessário para a impressão quando dá para
+  // processar no tamanho nativo dentro dos tetos.
+  const cap = Math.max(1024, Math.min(targetLongestPx || MAX_INPUT_SIDE, MAX_INPUT_SIDE))
+  const { w: inW, h: inH } = fitInputSize(srcW, srcH, cap)
+  const input = canvasOf(inW, inH)
+  const ictx = input.getContext('2d')
+  ictx.fillStyle = '#ffffff'
+  ictx.fillRect(0, 0, inW, inH)
+  ictx.imageSmoothingEnabled = true
+  ictx.imageSmoothingQuality = 'high'
+  ictx.drawImage(bitmap, 0, 0, inW, inH)
+
+  let attempt = await getSession()
+  try {
+    return await runTiles(attempt.ort, attempt.session, input, inW, inH, onProgress)
+  } catch (e) {
+    // A criação da sessão WebGPU pode passar e o 1º tile falhar (kernel
+    // não suportado neste adapter/driver): refaz tudo no WASM.
+    if (attempt.kind !== 'webgpu') throw e
+    markWebgpuBroken()
+    const wasm = await getWasmSession()
+    return runTiles(wasm.ort, wasm.session, input, inW, inH, onProgress)
+  }
 }

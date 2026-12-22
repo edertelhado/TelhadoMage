@@ -65,17 +65,23 @@ npm run build:win     # instalador NSIS (.exe) — requer Wine no Linux, ou rode
   Arquivo: `4x-nomosuni-span-multijpg.onnx` (1.725.161 bytes, SHA-256
   `40d69000af0139f1b0fef058b187e11badcc8bf2dcb904fe0112fef289901778`),
   export ONNX do modelo publicado no OpenModelDB.
-- Runtime: `onnxruntime-web` 1.21.0 (MIT, já usado pelo background-removal),
-  WASM na CPU; o `.wasm` é baixado de CDN pinado na 1ª vez e fica em cache —
-  o instalador cresce só os 1,7 MB do modelo. Medido no Electron: ~1,9s por
-  tile 256² (thread única), teto de entrada de 800k px ≈ ≤30s por imagem.
+- Runtime: `onnxruntime-web` 1.21.0 (MIT, já usado pelo background-removal).
+  **WebGPU primeiro** (GPU integrada basta — medido ~77ms/tile 256² numa
+  AMD dedicada; no Linux o processo main liga as flags Vulkan +
+  `enable-unsafe-webgpu`, exceto em sessão Wayland) com **fallback
+  automático para WASM/CPU** (~1,9s/tile, mesma medição). O `.wasm` do
+  provider é baixado de CDN pinado na 1ª vez e fica em cache — o instalador
+  cresce só os 1,7 MB do modelo. Teto de entrada de 800k px (≈30s no pior
+  caso, fornecido pelo WASM).
 - Consciente da impressão: o alvo é o lado do molde a 300 DPI — fonte que
   já resolve esse tamanho é recusada (ampliar degradaria a foto).
 
 Descartados: Real-ESRGAN x4plus (visual melhor, mas no WASM não concluiu
-tiles 256² em tempo útil — >240s em teste local), SwinIR real-world
-(47–122 MB, transformer lento no WASM), Stable Diffusion x4 Upscaler
-(centenas de MB, licença restritiva) e FSRCNN/ESPCN (qualidade inferior).
+tiles 256² em tempo útil — >240s em teste local — e no WebGPU o kernel do
+último conv falha no JSEP do ort-web 1.21 neste ambiente), SwinIR-M
+real-world (funciona no WebGPU, mas 2,2s/tile e 65 MB para ganho visual
+marginal sobre o Nomos), Stable Diffusion x4 Upscaler (centenas de MB,
+licença restritiva) e FSRCNN/ESPCN (qualidade inferior).
 
 ## Completar o fundo (bordas do pin/foto)
 

@@ -98,6 +98,21 @@ function createWindow() {
   return win
 }
 
+// WebGPU no Linux: sem Vulkan o Chromium/Electron fica sem adapter
+// (requestAdapter() → null) ou cai no SwiftShader (software, lentíssimo).
+// As flags precisam ser registradas antes do app ficar pronto. Em sessão
+// Wayland o Vulkan pode deixar a janela em branco em alguns setups —
+// nesse caso não ligamos e o upscale simplesmente usa o WASM (fallback).
+if (process.platform === 'linux' && process.env.XDG_SESSION_TYPE !== 'wayland') {
+  const extra = ['Vulkan', 'VulkanFromANGLE', 'DefaultANGLEVulkan']
+  const current = app.commandLine.getSwitchValue('enable-features')
+  const merged = [...new Set([...(current ? current.split(',') : []), ...extra])]
+  app.commandLine.appendSwitch('enable-features', merged.join(','))
+  if (!app.commandLine.hasSwitch('enable-unsafe-webgpu')) {
+    app.commandLine.appendSwitch('enable-unsafe-webgpu')
+  }
+}
+
 app.whenReady().then(() => {
   ensureDirs()
 
