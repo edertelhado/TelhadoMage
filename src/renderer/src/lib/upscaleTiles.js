@@ -1,18 +1,23 @@
 // Planejamento puro do upscale (testável em Node, sem ONNX/Canvas).
 //
-// O modelo (Real-ESRGAN general-x4v3) amplia 4x e roda em tiles de entrada
-// para não estourar a memória em fotos grandes. Cada tile ganha uma margem
-// de contexto (overlap) dos vizinhos; ao montar a saída, só o núcleo do tile
-// é colado, descartando a margem — sem costuras visíveis.
+// O modelo (SPAN 4xNomosUni) tem entrada de forma fixa 256×256 e roda em
+// tiles para não estourar memória/tempo em fotos grandes. Cada tile ganha
+// uma margem de contexto (overlap) dos vizinhos; ao montar a saída, só o
+// núcleo do tile é colado, descartando a margem — sem costuras visíveis.
 //
-// Os tetos existem para hardware modesto: imagens gigantes são reduzidas
-// antes da IA (o resultado 4x continua maior do que a folha impressa a
-// 300 DPI precisa) e imagens já enormes nem passam pela IA.
+// Os tetos existem para hardware modesto: ~800k px de entrada ≈ 30s no
+// WASM (medido), e fonte que já resolve a impressão nem passa pela IA.
 
 export const UINT_SCALE = 4
 export const MAX_INPUT_SIDE = 1280
+// Teto de pixels de entrada: no WASM cada tile 256² leva ~2s (medido no
+// Electron), então ~800k px ≈ 16 tiles ≈ 30s no pior caso.
+export const MAX_INPUT_PIXELS = 800000
 export const ALREADY_SHARP_SIDE = 2600
-export const TILE_SIZE = 256
+// Núcleo por tile; o modelo (forma fixa) recebe MODEL_TILE×MODEL_TILE com
+// padding ao redor do tile de entrada (ver upscaleImage.js).
+export const TILE_SIZE = 224
+export const MODEL_TILE = 256
 export const TILE_OVERLAP = 16
 
 // A imagem já resolve a impressão? `targetLongestPx` = lado maior necessário
@@ -31,6 +36,22 @@ export function scaledInputSize(width, height, maxSide = MAX_INPUT_SIDE) {
   if (longest <= maxSide) return { w, h }
   const s = maxSide / longest
   return { w: Math.max(1, Math.round(w * s)), h: Math.max(1, Math.round(h * s)) }
+}
+
+// Tamanho de entrada da IA: teto de lado (maxSide) E teto de pixels
+// (tempo estimado), o que for menor. Nunca amplia.
+export function fitInputSize(width, height, maxSide = MAX_INPUT_SIDE, maxPixels = MAX_INPUT_PIXELS) {
+  let { w, h } = scaledInputSize(width, height, maxSide)
+  if (w * h > maxPixels) {
+    const s = Math.sqrt(maxPixels / (w * h))
+    w = Math.max(1, Math.floor(w * s))
+    h = Math.max(1, Math.floor(h * s))
+    while (w * h > maxPixels && (w > 1 || h > 1)) {
+      if (w >= h && w > 1) w--
+      else if (h > 1) h--
+    }
+  }
+  return { w, h }
 }
 
 // Grade de tiles: `core` particiona a imagem sem sobreposição; `src` é o

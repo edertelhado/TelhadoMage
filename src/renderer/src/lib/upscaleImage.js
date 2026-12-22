@@ -1,8 +1,12 @@
-// Upscale local com IA (Real-ESRGAN general-x4v3, ONNX em WASM na CPU).
+// Upscale local com IA (4xNomosUni SPAN, ONNX em WASM na CPU).
 //
-// Modelo: SRVGGNetCompact treinado para fotos reais (ruído/JPEG), pesos
-// oficiais convertidos para ONNX fp16 (2,4 MB, SHA-256 no README), licença
-// BSD-3-Clause — texto em ./models/LICENSE-BSD-3-Clause-Real-ESRGAN.txt.
+// Modelo: SPAN (~430k parâmetros) treinado com degradação JPEG real,
+// exportado em ONNX de entrada fixa 256×256 (1,7 MB, SHA-256 no README),
+// licença CC-BY-4.0 — crédito a Philip Hofmann (Phips), texto em
+// ./models/LICENSE-CC-BY-4.0.txt. Substitui o Real-ESRGAN general-x4v3,
+// que deixava a foto com aspecto de pintura a óleo (modelo "denoise"
+// alisa demais cabelo/pele); o x4plus GAN foi descartado por não rodar
+// em tempo útil no WASM (não concluiu tiles em teste local).
 // Vem EMPACOTADO no app; só o runtime WASM do onnxruntime-web (MIT, mesma
 // versão do @imgly/background-removal) é baixado na 1ª vez, via CDN pinado,
 // e fica em cache do Chromium — mesmo padrão da remoção de fundo.
@@ -10,10 +14,10 @@
 // O import do onnxruntime-web é dinâmico: o chunk pesado só carrega quando
 // a ação é usada.
 
-import modelUrl from './models/realesr-general-x4v3-dn50-fp16w.onnx?url'
+import modelUrl from './models/4x-nomosuni-span-multijpg.onnx?url'
 import {
-  UINT_SCALE, MAX_INPUT_SIDE, TILE_SIZE, TILE_OVERLAP,
-  scaledInputSize, planTiles, needsUpscale
+  UINT_SCALE, MAX_INPUT_SIDE, TILE_SIZE, TILE_OVERLAP, MODEL_TILE,
+  fitInputSize, planTiles, needsUpscale
 } from './upscaleTiles.js'
 
 export { needsUpscale }
@@ -99,11 +103,11 @@ export async function upscaleImageBlob(sourceBlob, onProgress, targetLongestPx =
     throw err
   }
 
-  // Entrada limitada: teto de pixels processados pela IA nesta máquina.
+  // Entrada limitada: teto de lado e de pixels (≈30s no WASM) nesta máquina.
   // Nunca reduz abaixo do necessário para a impressão quando dá para
-  // processar no tamanho nativo dentro do teto.
+  // processar no tamanho nativo dentro dos tetos.
   const cap = Math.max(1024, Math.min(targetLongestPx || MAX_INPUT_SIDE, MAX_INPUT_SIDE))
-  const { w: inW, h: inH } = scaledInputSize(srcW, srcH, cap)
+  const { w: inW, h: inH } = fitInputSize(srcW, srcH, cap)
   const input = canvasOf(inW, inH)
   const ictx = input.getContext('2d')
   ictx.fillStyle = '#ffffff'
@@ -118,32 +122,35 @@ export async function upscaleImageBlob(sourceBlob, onProgress, targetLongestPx =
   const octx = out.getContext('2d')
 
   const tiles = planTiles(inW, inH, { tile: TILE_SIZE, overlap: TILE_OVERLAP })
-  const tileCanvas = canvasOf(TILE_SIZE + TILE_OVERLAP * 2, TILE_SIZE + TILE_OVERLAP * 2)
+  // Modelo de entrada FIXA 256×256: cada tile de entrada (núcleo+overlap,
+  // menor nas bordas) é centralizado num canvas 256 com padding branco —
+  // o padding cai fora do núcleo colado, então não vaza para a saída.
+  const tileCanvas = canvasOf(MODEL_TILE, MODEL_TILE)
   const tctx = tileCanvas.getContext('2d', { willReadFrequently: true })
 
   for (let i = 0; i < tiles.length; i++) {
     const t = tiles[i]
-    tileCanvas.width = t.src.w
-    tileCanvas.height = t.src.h
+    const ox = Math.round((MODEL_TILE - t.src.w) / 2)
+    const oy = Math.round((MODEL_TILE - t.src.h) / 2)
     tctx.fillStyle = '#ffffff'
-    tctx.fillRect(0, 0, t.src.w, t.src.h)
-    tctx.drawImage(input, t.src.x, t.src.y, t.src.w, t.src.h, 0, 0, t.src.w, t.src.h)
-    const { data } = tctx.getImageData(0, 0, t.src.w, t.src.h)
+    tctx.fillRect(0, 0, MODEL_TILE, MODEL_TILE)
+    tctx.drawImage(input, t.src.x, t.src.y, t.src.w, t.src.h, ox, oy, t.src.w, t.src.h)
+    const { data } = tctx.getImageData(0, 0, MODEL_TILE, MODEL_TILE)
 
     // RGBA -> NCHW float32 em 0..1
-    const n = t.src.w * t.src.h
+    const n = MODEL_TILE * MODEL_TILE
     const tensor = new Float32Array(n * 3)
     for (let p = 0; p < n; p++) {
       tensor[p] = data[p * 4] / 255
       tensor[n + p] = data[p * 4 + 1] / 255
       tensor[n * 2 + p] = data[p * 4 + 2] / 255
     }
-    const feeds = { [inputName]: new ort.Tensor('float32', tensor, [1, 3, t.src.h, t.src.w]) }
+    const feeds = { [inputName]: new ort.Tensor('float32', tensor, [1, 3, MODEL_TILE, MODEL_TILE]) }
     const results = await session.run(feeds)
     const outTensor = results[session.outputNames[0]]
     const od = outTensor.data
-    const ow = t.src.w * UINT_SCALE
-    const oh = t.src.h * UINT_SCALE
+    const ow = MODEL_TILE * UINT_SCALE
+    const oh = MODEL_TILE * UINT_SCALE
 
     // NCHW -> RGBA8 (o modelo pode passar um pouco de 0/1: clamp na conversão)
     const tileOut = canvasOf(ow, oh)
@@ -159,10 +166,10 @@ export async function upscaleImageBlob(sourceBlob, onProgress, targetLongestPx =
     }
     tileCtx.putImageData(imgData, 0, 0)
 
-    // Cola só o núcleo (descarta a margem de contexto do tile).
+    // Cola só o núcleo (descarta contexto e padding do tile).
     octx.drawImage(
       tileOut,
-      t.crop.x * UINT_SCALE, t.crop.y * UINT_SCALE, t.dst.w * UINT_SCALE, t.dst.h * UINT_SCALE,
+      (ox + t.crop.x) * UINT_SCALE, (oy + t.crop.y) * UINT_SCALE, t.dst.w * UINT_SCALE, t.dst.h * UINT_SCALE,
       t.dst.x * UINT_SCALE, t.dst.y * UINT_SCALE, t.dst.w * UINT_SCALE, t.dst.h * UINT_SCALE
     )
     if (onProgress) onProgress(Math.round(((i + 1) / tiles.length) * 100))

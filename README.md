@@ -41,9 +41,9 @@ npm run build:win     # instalador NSIS (.exe) — requer Wine no Linux, ou rode
   funciona offline), **completar fundo** (quando a foto não cobre o pin/foto
   inteiro — ex.: afastar para caber a pessoa — as bordas são preenchidas com
   a própria foto desfocada/espelhada em vez de branco; sem baixar modelo),
-  **ampliação de qualidade com IA** (Real-ESRGAN
-  general-x4v3 em ONNX/WASM na CPU, 4× — modelo de 2,4 MB empacotado no app,
-  runtime baixado só no 1º uso; ver abaixo) e figurinhas PNG/SVG com
+  **ampliação de qualidade com IA** (4xNomosUni SPAN em ONNX/WASM na CPU,
+  4× — modelo de 1,7 MB empacotado no app, runtime baixado só no 1º uso;
+  ver abaixo) e figurinhas PNG/SVG com
   mover/redimensionar/girar.
   Desfazer/refazer: Ctrl+Z / Ctrl+Y.
 - **Figurinhas:** pasta `stickers` dentro da pasta de dados do usuário
@@ -55,25 +55,27 @@ npm run build:win     # instalador NSIS (.exe) — requer Wine no Linux, ou rode
 
 ## Modelo de upscale (IA)
 
-- **Real-ESRGAN general-x4v3 (denoise 0.5)**, arquitetura SRVGGNetCompact
-  (~1,2M parâmetros, só convoluções — roda bem no WASM), escala **4×**,
-  treinado para fotos reais com ruído/compressão JPEG.
-- **Licença BSD-3-Clause** (permissiva, uso comercial OK) — texto em
-  `src/renderer/src/lib/models/LICENSE-BSD-3-Clause-Real-ESRGAN.txt`.
-  Arquivo: `realesr-general-x4v3-dn50-fp16w.onnx` (2.444.503 bytes,
-  SHA-256 `4b567d033d36027b82542ff8d519fcf842ed05c89c1d1252a9b17aadc62b9c71`),
-  conversão ONNX dos pesos oficiais de `xinntao/Real-ESRGAN` v0.2.5.0.
+- **4xNomosUni SPAN multijpg**, arquitetura SPAN (~430k parâmetros, escala
+  **4×**, entrada fixa 256×256), treinado com degradação JPEG e perdas
+  perceptuais — preserva textura de cabelo/tecido em vez de alisar.
+  Trocado após Real-ESRGAN general-x4v3 deixar a foto com aspecto de
+  pintura a óleo (comparação visual lado a lado em teste local).
+- **Licença CC BY 4.0** (uso comercial com crédito) — autor Philip Hofmann
+  (Phips); texto em `src/renderer/src/lib/models/LICENSE-CC-BY-4.0.txt`.
+  Arquivo: `4x-nomosuni-span-multijpg.onnx` (1.725.161 bytes, SHA-256
+  `40d69000af0139f1b0fef058b187e11badcc8bf2dcb904fe0112fef289901778`),
+  export ONNX do modelo publicado no OpenModelDB.
 - Runtime: `onnxruntime-web` 1.21.0 (MIT, já usado pelo background-removal),
-  WASM na CPU com no máximo 4 threads; o `.wasm` é baixado de CDN pinado na
-  1ª vez e fica em cache — o instalador cresce só os 2,4 MB do modelo.
+  WASM na CPU; o `.wasm` é baixado de CDN pinado na 1ª vez e fica em cache —
+  o instalador cresce só os 1,7 MB do modelo. Medido no Electron: ~1,9s por
+  tile 256² (thread única), teto de entrada de 800k px ≈ ≤30s por imagem.
 - Consciente da impressão: o alvo é o lado do molde a 300 DPI — fonte que
-  já resolve esse tamanho é recusada (ampliar degradaria: reduzir + IA
-  suaviza). Entrada limitada a 1280px (tiles de 256px, margem de 16px).
+  já resolve esse tamanho é recusada (ampliar degradaria a foto).
 
-Descartados: Real-ESRGAN x4plus (67 MB, RRDBNet pesado para CPU), SwinIR
-(transformer, lento no WASM e treinado só para degradação bicúbica),
-Stable Diffusion x4 Upscaler (~centenas de MB, licença restritiva) e
-FSRCNN/ESPCN (KBs, mas qualidade visivelmente inferior em fotos).
+Descartados: Real-ESRGAN x4plus (visual melhor, mas no WASM não concluiu
+tiles 256² em tempo útil — >240s em teste local), SwinIR real-world
+(47–122 MB, transformer lento no WASM), Stable Diffusion x4 Upscaler
+(centenas de MB, licença restritiva) e FSRCNN/ESPCN (qualidade inferior).
 
 ## Completar o fundo (bordas do pin/foto)
 

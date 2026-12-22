@@ -1,7 +1,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import {
-  UINT_SCALE, MAX_INPUT_SIDE, scaledInputSize, planTiles, needsUpscale
+  UINT_SCALE, MAX_INPUT_SIDE, MAX_INPUT_PIXELS, scaledInputSize, fitInputSize, planTiles, needsUpscale
 } from '../src/renderer/src/lib/upscaleTiles.js'
 
 test('escala 4x: imagem pequena passa inteira, sem redução', () => {
@@ -13,6 +13,16 @@ test('tetos: maior lado limitado, proporção mantida', () => {
   assert.deepEqual(scaledInputSize(4000, 3000), { w: 1280, h: 960 })
   assert.deepEqual(scaledInputSize(300, 4000), { w: 96, h: 1280 })
   assert.deepEqual(scaledInputSize(MAX_INPUT_SIDE, 10), { w: 1280, h: 10 })
+})
+
+test('fitInputSize: teto de tempo (~30s no WASM) limita os pixels', () => {
+  const big = fitInputSize(4000, 3000)
+  assert.ok(big.w * big.h <= MAX_INPUT_PIXELS, `${big.w}x${big.h}`)
+  assert.ok(big.w <= 1280 && big.h <= 960)
+  const small = fitInputSize(600, 450)
+  assert.deepEqual(small, { w: 600, h: 450 }) // nativo preservado
+  const sq = fitInputSize(2000, 2000, 1280)
+  assert.ok(sq.w * sq.h <= MAX_INPUT_PIXELS)
 })
 
 test('needsUpscale: fonte que já resolve a impressão não é degradada', () => {
