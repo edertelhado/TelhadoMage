@@ -1,0 +1,99 @@
+* { box-sizing: border-box; }
+
+html, body, #app { height: 100%; }
+
+:root {
+  /* Studio/Photopea dark tokens */
+  --app-bg: #1b1d20;
+  --workspace-bg: #2d3138;
+  --panel-bg: #24272c;
+  --toolbar-bg: #30343b;
+  --border-ext: #141619;
+  --border-int: #3b4048;
+  --accent: #3b82f6;
+  --accent-hover: #4f92f7;
+  --text: #e6e8ec;
+  --text-dim: #9aa3af;
+  --text-faint: #6f7785;
+  --radius: 3px;
+}
+
+body {
+  margin: 0;
+  font-family: "Segoe UI", system-ui, -apple-system, sans-serif;
+  background: var(--app-bg);
+  color: var(--text);
+  --el-bg-color: var(--app-bg);
+  --el-bg-color-overlay: #2b2f36;
+  --el-bg-color-page: var(--app-bg);
+  --el-fill-color-blank: #262a30;
+  --el-fill-color-light: #262a30;
+  --el-fill-color: #2b2f36;
+  --el-border-color: var(--border-int);
+  --el-border-color-light: var(--border-int);
+  --el-border-color-lighter: var(--border-int);
+  --el-text-color-primary: var(--text);
+  --el-text-color-regular: #c9ced6;
+  --el-text-color-secondary: var(--text-dim);
+  --el-text-color-placeholder: var(--text-faint);
+  --el-color-primary: var(--accent);
+  --el-color-primary-light-3: #5e9bfa;
+  --el-color-primary-light-5: #6fa8fb;
+  --el-color-primary-light-7: #3a5f9e;
+  --el-color-primary-light-8: #2f4d80;
+  --el-color-primary-light-9: #26395e;
+  --el-color-primary-dark-2: #2f6fd6;
+  --el-border-radius-base: var(--radius);
+  --el-border-radius-small: 2px;
+  --el-border-radius-round: 3px;
+  --el-mask-color: rgba(8, 9, 11, 0.72);
+}
+
+/* Números alinhados (mm, %, cópias) */
+.app-shell, .el-dialog, .el-select-dropdown, .el-popper {
+  font-feature-settings: "tnum" 1;
+}
+.tnum { font-variant-numeric: tabular-nums; }
+
+/* Controles compactos, cantos pequenos, sem "pill" */
+.el-button { border-radius: var(--radius); min-height: 28px; font-size: 13px; }
+.el-button--primary {
+  --el-button-bg-color: var(--accent);
+  --el-button-border-color: var(--accent);
+  --el-button-hover-bg-color: var(--accent-hover);
+  --el-button-hover-border-color: var(--accent-hover);
+  --el-button-active-bg-color: #2f6fd6;
+  --el-button-active-border-color: #2f6fd6;
+}
+.el-button--warning { --el-button-bg-color: #b45309; --el-button-border-color: #b45309; --el-button-hover-bg-color: #d97706; --el-button-hover-border-color: #d97706; }
+.el-input__wrapper, .el-select__wrapper, .el-input-number .el-input__wrapper { border-radius: var(--radius); }
+.el-dialog { border-radius: 4px; border: 1px solid var(--border-ext); background: var(--panel-bg); }
+.el-dialog__header { border-bottom: 1px solid var(--border-int); padding: 10px 16px; margin-right: 0; }
+.el-dialog__title { font-size: 14px; color: var(--text); }
+.el-dialog__footer { border-top: 1px solid var(--border-int); padding: 10px 16px; }
+.el-slider__runway { height: 3px; }
+.el-slider__button { width: 12px; height: 12px; }
+.el-input-number.is-controls-right .el-input__wrapper { padding-left: 8px; padding-right: 26px; }
+
+/* Scrollbars finas estilo estúdio */
+::-webkit-scrollbar { width: 9px; height: 9px; }
+::-webkit-scrollbar-thumb { background: #454b55; border-radius: 2px; border: 2px solid transparent; background-clip: content-box; }
+::-webkit-scrollbar-track { background: transparent; }
+
+#print-root { display: none; }
+
+@page { size: A4; margin: 0; }
+
+@media print {
+  body { background: #fff; }
+  .app-shell, .el-dialog__wrapper, .el-message, .el-popper { display: none !important; }
+  html.dark { background: #fff !important; }
+  #app { height: auto; }
+  #print-root { display: block; }
+  #print-root .sheet-page { break-after: page; page-break-after: always; }
+  #print-root .sheet-page:last-child { break-after: auto; page-break-after: auto; }
+  * {
+    -webkit-print-color-adjust: exact !important;
+    print-color-adjust: exact !important;
+  }
+}
