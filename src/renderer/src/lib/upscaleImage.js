@@ -27,9 +27,22 @@ async function getSession() {
   if (!sessionPromise) {
     sessionPromise = (async () => {
       const ort = (await import('onnxruntime-web')).default
+      // NÃO apontar wasmPaths para URLs https: o import() dinâmico de módulo
+      // HTTPS falha a partir da página file:// do app empacotado (funciona
+      // no dev server). Baixar como blob e usar blob: — mesmo padrão do
+      // @imgly/background-removal.
+      const [wasmRes, mjsRes] = await Promise.all([
+        fetch(`${ORT_CDN}/ort-wasm-simd-threaded.wasm`),
+        fetch(`${ORT_CDN}/ort-wasm-simd-threaded.mjs`)
+      ])
+      if (!wasmRes.ok || !mjsRes.ok) {
+        throw new Error('Não foi possível baixar o runtime de IA. Verifique a conexão e tente de novo.')
+      }
+      const wasmBlob = await wasmRes.blob()
+      const mjsBlob = await mjsRes.blob()
       ort.env.wasm.wasmPaths = {
-        wasm: `${ORT_CDN}/ort-wasm-simd-threaded.wasm`,
-        mjs: `${ORT_CDN}/ort-wasm-simd-threaded.mjs`
+        wasm: URL.createObjectURL(wasmBlob),
+        mjs: URL.createObjectURL(mjsBlob)
       }
       // Teto de threads para não disputar a máquina inteira; sem
       // SharedArrayBuffer (página não cross-origin isolated) o próprio
