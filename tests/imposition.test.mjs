@@ -233,6 +233,76 @@ test('misto finito+ilimitado: todas aparecem, limite finito respeitado', () => {
   assert.deepEqual([...new Set(pages.flat())].sort(), ['a', 'b', 'c', 'd'])
 })
 
+test('fill-single: cópias finitas além de uma folha geram as outras páginas', () => {
+  const pages = buildPages({
+    images: [{ id: 'a', copies: 30 }, { id: 'b', copies: 0 }],
+    mode: 'fill-single', perPage: 15, selectedId: 'a'
+  })
+  assert.equal(pages.length, 2)
+  assert.equal(pages.flat().filter((x) => x === 'a').length, 30)
+  assert.ok(pages[1].every((x) => x === 'a'))
+})
+
+test('fill-single: 5 cópias a 2 por folha = 3 páginas (última parcial)', () => {
+  const pages = buildPages({
+    images: [{ id: 'a', copies: 5 }],
+    mode: 'fill-single', perPage: 2, selectedId: 'a'
+  })
+  assert.deepEqual(pages, [['a', 'a'], ['a', 'a'], ['a', null]])
+})
+
+test('sequential misto: cópia finita não é truncada pelas ilimitadas', () => {
+  const pages = buildPages({
+    images: [{ id: 'a', copies: 0 }, { id: 'b', copies: 2 }],
+    mode: 'sequential', perPage: 2, selectedId: null
+  })
+  assert.equal(pages.flat().filter((x) => x === 'b').length, 2)
+  assert.ok(pages.flat().includes('a'))
+})
+
+test('sequential misto: [3, ∞, 2] fecha as contagens finitas', () => {
+  const pages = buildPages({
+    images: [{ id: 'a', copies: 3 }, { id: 'b', copies: 0 }, { id: 'c', copies: 2 }],
+    mode: 'sequential', perPage: 6, selectedId: null
+  })
+  assert.equal(pages.flat().filter((x) => x === 'a').length, 3)
+  assert.equal(pages.flat().filter((x) => x === 'c').length, 2)
+  assert.ok(pages.flat().includes('b'))
+})
+
+test('half com 1 casa por folha: a segunda imagem do par também sai', () => {
+  const pages = buildPages({
+    images: [{ id: 'a', copies: 0 }, { id: 'b', copies: 0 }],
+    mode: 'half', perPage: 1, selectedId: null
+  })
+  assert.deepEqual(pages, [['a'], ['b']])
+})
+
+test('half com 1 casa por folha: finita da segunda imagem não some', () => {
+  const pages = buildPages({
+    images: [{ id: 'a', copies: 0 }, { id: 'b', copies: 2 }],
+    mode: 'half', perPage: 1, selectedId: null
+  })
+  assert.equal(pages.flat().filter((x) => x === 'b').length, 2)
+  assert.ok(pages.flat().includes('a'))
+})
+
+test('half ilimitado com 4 imagens: pares seguintes geram as outras páginas', () => {
+  const images = ['a', 'b', 'c', 'd'].map((id) => ({ id, copies: 0 }))
+  const pages = buildPages({ images, mode: 'half', perPage: 15, selectedId: null })
+  assert.deepEqual([...new Set(pages.flat())].sort(), ['a', 'b', 'c', 'd'])
+  assert.equal(pages.length, 2)
+})
+
+test('half finito [2,2,2,2]: contagens exatas, um par por folha', () => {
+  const images = ['a', 'b', 'c', 'd'].map((id) => ({ id, copies: 2 }))
+  const pages = buildPages({ images, mode: 'half', perPage: 15, selectedId: null })
+  for (const id of ['a', 'b', 'c', 'd']) {
+    assert.equal(pages.flat().filter((x) => x === id).length, 2)
+  }
+  assert.equal(pages.length, 2)
+})
+
 test('sem imagens: nenhuma página', () => {
   assert.deepEqual(buildPages({ images: [], mode: 'sequential', perPage: 4 }), [])
 })

@@ -5,13 +5,15 @@ import { ElMessage } from 'element-plus'
 import * as fabric from 'fabric'
 import {
   RefreshLeft, RefreshRight, ZoomIn, ZoomOut, MagicStick, Star,
-  Delete, FolderOpened, Refresh, Picture
+  Delete, FolderOpened, Refresh, Picture, Crop
 } from '@element-plus/icons-vue'
 import { useAppStore } from '../stores/app.js'
 import { cutSizeMm, visibleSizeMm } from '../lib/presets.js'
 import { cssFilterString } from '../lib/renderPlacement.js'
 import { wrapControlsClamped } from '../lib/editorControls.js'
 import { removeImageBackground, sourceBlobOf } from '../lib/removeBackground.js'
+import { upscaleImageBlob } from '../lib/upscaleImage.js'
+import { loadCanvasFromBlob, warpStraightenCanvas, straightenBlob } from '../lib/straightenImage.js'
 
 const props = defineProps({
   modelValue: { type: Boolean, default: false },
@@ -36,12 +38,27 @@ const edit = reactive({
   zoom: 1, offX: 0, offY: 0, rot: 0,
   filter: 'none', brightness: 0, contrast: 0,
   useBgRemoved: false, bgRemovedUrl: null,
+  useUpscaled: false, upscaledUrl: null,
+  useStraightened: false, straightenedUrl: null,
   stickers: []
 })
 
 const bgBusy = ref(false)
 const bgProgress = ref(0)
 const bgProgressLabel = ref('')
+const upBusy = ref(false)
+const upProgress = ref(0)
+
+const straightenOpen = ref(false)
+const stBusy = ref(false)
+const fillMode = ref('blur')
+const cornerCanvasEl = ref(null)
+const previewCanvasEl = ref(null)
+const corners = ref([{ x: 0.05, y: 0.05 }, { x: 0.95, y: 0.05 }, { x: 0.95, y: 0.95 }, { x: 0.05, y: 0.95 }])
+let stSource = null
+let stFit = null
+let dragIdx = null
+let previewRaf = null
 
 const history = ref([])      // snapshots; topo = estado atual
 const redoStack = ref([])
@@ -146,8 +163,14 @@ function applyFilters() {
   canvas?.requestRenderAll()
 }
 
+function baseSrc() {
+  return edit.useStraightened && edit.straightenedUrl ? edit.straightenedUrl : props.image.url
+}
+
 function currentSrc() {
-  return edit.useBgRemoved && edit.bgRemovedUrl ? edit.bgRemovedUrl : props.image.url
+  if (edit.useBgRemoved && edit.bgRemovedUrl) return edit.bgRemovedUrl
+  if (edit.useUpscaled && edit.upscaledUrl) return edit.upscaledUrl
+  return baseSrc()
 }
 
 async function buildFromEdit() {
@@ -229,6 +252,8 @@ function extractState() {
     rot: mainObj ? (mainObj.angle || 0) : edit.rot || 0,
     filter: edit.filter, brightness: edit.brightness, contrast: edit.contrast,
     useBgRemoved: edit.useBgRemoved, bgRemovedUrl: edit.bgRemovedUrl,
+    useUpscaled: edit.useUpscaled, upscaledUrl: edit.upscaledUrl,
+    useStraightened: edit.useStraightened, straightenedUrl: edit.straightenedUrl,
     stickers
   }
 }
@@ -287,6 +312,7 @@ watch(() => props.modelValue, async (open) => {
     await initEditor()
   } else if (!open && canvas) {
     canvas.dispose(); canvas = null; mainObj = null
+    straightenOpen.value = false
   }
 })
 
@@ -307,6 +333,8 @@ async function resetPhoto() {
   edit.zoom = 1; edit.offX = 0; edit.offY = 0; edit.rot = 0
   edit.filter = 'none'; edit.brightness = 0; edit.contrast = 0
   edit.useBgRemoved = false
+  edit.useUpscaled = false
+  edit.useStraightened = false
   await buildFromEdit()
   pushHistory()
 }
@@ -368,7 +396,11 @@ async function removeBackground() {
   bgProgress.value = 0
   bgProgressLabel.value = t('editor.bgWorking')
   try {
-    const source = await sourceBlobOf({ file: store.getFile(props.image.id), url: props.image.url })
+    // Fundo sai da foto efetiva: se a ampliada estiver ativa, o recorte já nasce maior.
+    const effectiveUrl = currentSrc()
+    const source = effectiveUrl === props.image.url
+      ? await sourceBlobOf({ file: store.getFile(props.image.id), url: effectiveUrl })
+      : await sourceBlobOf({ url: effectiveUrl })
     edit.bgRemovedUrl = await removeImageBackground(source, (key, pct) => {
       bgProgressLabel.value = key
       bgProgress.value = pct
@@ -388,6 +420,176 @@ async function removeBackground() {
 async function toggleCutout(useCutout) {
   if (useCutout && !edit.bgRemovedUrl) return
   edit.useBgRemoved = useCutout
+  await buildFromEdit()
+  pushHistory()
+}
+
+async function upscalePhoto() {
+  if (!props.image || upBusy.value) return
+  upBusy.value = true
+  upProgress.value = 0
+  try {
+    // Amplia a base efetiva (endireitada, se ativa; nunca a recortada, cuja
+    // transparência o modelo não entende).
+    const bs = baseSrc()
+    const source = bs === props.image.url
+      ? await sourceBlobOf({ file: store.getFile(props.image.id), url: bs })
+      : await sourceBlobOf({ url: bs })
+    edit.upscaledUrl = await upscaleImageBlob(source, (pct) => { upProgress.value = pct })
+    edit.useUpscaled = true
+    await buildFromEdit()
+    pushHistory()
+    ElMessage.success(t('toast.upscaleDone'))
+  } catch (e) {
+    console.error(e)
+    if (e?.code === 'ALREADY_SHARP') ElMessage.info(t('editor.upscaleSharp'))
+    else ElMessage.error(t('editor.upscaleError'))
+  } finally {
+    upBusy.value = false
+  }
+}
+
+async function toggleUpscaled(use) {
+  if (use && !edit.upscaledUrl) return
+  edit.useUpscaled = use
+  await buildFromEdit()
+  pushHistory()
+}
+
+// --- Endireitar perspectiva + completar fundo ---
+
+async function openStraighten() {
+  straightenOpen.value = true
+  await nextTick()
+  try {
+    const blob = await sourceBlobOf({ file: store.getFile(props.image.id), url: props.image.url })
+    stSource = await loadCanvasFromBlob(blob, 720)
+  } catch {
+    ElMessage.error(t('editor.straightenError'))
+    straightenOpen.value = false
+    return
+  }
+  corners.value = [{ x: 0.05, y: 0.05 }, { x: 0.95, y: 0.05 }, { x: 0.95, y: 0.95 }, { x: 0.05, y: 0.95 }]
+  drawCorners()
+  drawPreview()
+}
+
+function fitRect() {
+  const cw = 560
+  const ch = 400
+  const s = Math.min(cw / stSource.width, ch / stSource.height)
+  const w = stSource.width * s
+  const h = stSource.height * s
+  return { x: (cw - w) / 2, y: (ch - h) / 2, w, h }
+}
+
+function drawCorners() {
+  const cv = cornerCanvasEl.value
+  if (!cv || !stSource) return
+  const ctx = cv.getContext('2d')
+  stFit = fitRect()
+  ctx.clearRect(0, 0, cv.width, cv.height)
+  ctx.drawImage(stSource, stFit.x, stFit.y, stFit.w, stFit.h)
+  const pt = (c) => [stFit.x + c.x * stFit.w, stFit.y + c.y * stFit.h]
+  ctx.beginPath()
+  corners.value.forEach((c, i) => {
+    const [x, y] = pt(c)
+    if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y)
+  })
+  ctx.closePath()
+  ctx.strokeStyle = '#3b82f6'
+  ctx.lineWidth = 3
+  ctx.setLineDash([8, 6])
+  ctx.stroke()
+  ctx.setLineDash([])
+  for (const c of corners.value) {
+    const [x, y] = pt(c)
+    ctx.beginPath()
+    ctx.arc(x, y, 10, 0, Math.PI * 2)
+    ctx.fillStyle = '#ffffff'
+    ctx.fill()
+    ctx.strokeStyle = '#3b82f6'
+    ctx.lineWidth = 3
+    ctx.stroke()
+  }
+}
+
+function canvasPos(e) {
+  const cv = cornerCanvasEl.value
+  const r = cv.getBoundingClientRect()
+  return { x: (e.clientX - r.left) * cv.width / r.width, y: (e.clientY - r.top) * cv.height / r.height }
+}
+
+function onCornerDown(e) {
+  if (!stSource || !stFit) return
+  const p = canvasPos(e)
+  let best = -1
+  let bd = 36
+  corners.value.forEach((c, i) => {
+    const d = Math.hypot(p.x - (stFit.x + c.x * stFit.w), p.y - (stFit.y + c.y * stFit.h))
+    if (d < bd) { bd = d; best = i }
+  })
+  if (best < 0) return
+  dragIdx = best
+  cornerCanvasEl.value.setPointerCapture?.(e.pointerId)
+}
+
+function onCornerMove(e) {
+  if (dragIdx === null || !stFit) return
+  const p = canvasPos(e)
+  corners.value[dragIdx] = {
+    x: Math.min(1, Math.max(0, (p.x - stFit.x) / stFit.w)),
+    y: Math.min(1, Math.max(0, (p.y - stFit.y) / stFit.h))
+  }
+  drawCorners()
+  schedulePreview()
+}
+
+function onCornerUp() { dragIdx = null }
+
+function schedulePreview() {
+  if (previewRaf !== null) return
+  previewRaf = requestAnimationFrame(() => { previewRaf = null; drawPreview() })
+}
+
+function drawPreview() {
+  const cv = previewCanvasEl.value
+  if (!cv || !stSource) return
+  try {
+    const warped = warpStraightenCanvas(stSource, corners.value, fillMode.value)
+    cv.width = warped.width
+    cv.height = warped.height
+    cv.getContext('2d').drawImage(warped, 0, 0)
+  } catch { /* cantos degenerados no meio do arraste: mantém o preview anterior */ }
+}
+
+async function applyStraighten() {
+  if (!props.image || stBusy.value) return
+  stBusy.value = true
+  try {
+    const blob = await sourceBlobOf({ file: store.getFile(props.image.id), url: props.image.url })
+    edit.straightenedUrl = await straightenBlob(blob, JSON.parse(JSON.stringify(corners.value)), fillMode.value)
+    edit.useStraightened = true
+    // Geometria nova: derivados da foto anterior (ampliada/recorte) ficam velhos.
+    edit.useUpscaled = false
+    edit.upscaledUrl = null
+    edit.useBgRemoved = false
+    edit.bgRemovedUrl = null
+    straightenOpen.value = false
+    await buildFromEdit()
+    pushHistory()
+    ElMessage.success(t('toast.straightenDone'))
+  } catch (e) {
+    console.error(e)
+    ElMessage.error(t('editor.straightenError'))
+  } finally {
+    stBusy.value = false
+  }
+}
+
+async function toggleStraightened(use) {
+  if (use && !edit.straightenedUrl) return
+  edit.useStraightened = use
   await buildFromEdit()
   pushHistory()
 }
@@ -470,6 +672,51 @@ onBeforeUnmount(() => {
           <label class="slider-label">{{ t('editor.contrast') }} {{ edit.contrast }}</label>
           <el-slider v-model="edit.contrast" :min="-100" :max="100" @input="onBrightnessContrastInput" />
           <el-button @click="restoreFilters">{{ t('editor.restore') }}</el-button>
+        </section>
+
+        <section>
+          <h3>{{ t('editor.straightenTitle') }} <el-icon><Crop /></el-icon></h3>
+          <p class="hint">{{ t('editor.straightenHint') }}</p>
+          <el-button v-if="!straightenOpen" :icon="Crop" @click="openStraighten">{{ t('editor.straighten') }}</el-button>
+          <div v-if="straightenOpen" class="straighten-panel">
+            <canvas
+              ref="cornerCanvasEl" class="corner-canvas" width="560" height="400"
+              @pointerdown="onCornerDown" @pointermove="onCornerMove"
+              @pointerup="onCornerUp" @pointercancel="onCornerUp"
+            />
+            <p class="hint">{{ t('editor.straightenPreview') }}</p>
+            <canvas ref="previewCanvasEl" class="corner-canvas" />
+            <el-radio-group v-model="fillMode" size="small" class="fill-modes" @change="schedulePreview">
+              <el-radio-button value="blur">{{ t('editor.fillBlur') }}</el-radio-button>
+              <el-radio-button value="reflect">{{ t('editor.fillReflect') }}</el-radio-button>
+              <el-radio-button value="white">{{ t('editor.fillWhite') }}</el-radio-button>
+            </el-radio-group>
+            <div class="row">
+              <el-button type="primary" :loading="stBusy" @click="applyStraighten">{{ t('editor.straightenApply') }}</el-button>
+              <el-button @click="straightenOpen = false">{{ t('actions.cancel') }}</el-button>
+            </div>
+          </div>
+          <div v-if="edit.straightenedUrl" class="row">
+            <el-button :type="!edit.useStraightened ? 'primary' : ''" @click="toggleStraightened(false)">{{ t('editor.useOriginal') }}</el-button>
+            <el-button :type="edit.useStraightened ? 'primary' : ''" @click="toggleStraightened(true)">{{ t('editor.useStraightened') }}</el-button>
+          </div>
+        </section>
+
+        <section>
+          <h3>{{ t('editor.upscaleTitle') }} <el-icon><MagicStick /></el-icon></h3>
+          <p class="hint">{{ t('editor.upscaleHint') }}</p>
+          <el-button
+            type="warning" :loading="upBusy" :icon="MagicStick"
+            @click="upscalePhoto"
+          >{{ t('editor.upscale') }}</el-button>
+          <div v-if="upBusy" class="bg-progress">
+            <el-progress :percentage="upProgress" />
+            <p class="hint">{{ t('editor.upscaleWorking') }}</p>
+          </div>
+          <div v-if="edit.upscaledUrl" class="row">
+            <el-button :type="!edit.useUpscaled ? 'primary' : ''" @click="toggleUpscaled(false)">{{ t('editor.useOriginal') }}</el-button>
+            <el-button :type="edit.useUpscaled ? 'primary' : ''" @click="toggleUpscaled(true)">{{ t('editor.useUpscaled') }}</el-button>
+          </div>
         </section>
 
         <section>
@@ -557,4 +804,8 @@ onBeforeUnmount(() => {
 .sticker-btn:hover { border-color: var(--accent); }
 .sticker-btn img { max-width: 100%; max-height: 40px; object-fit: contain; }
 .footer-hint { float: left; font-size: 12px; color: var(--text-faint); }
+.straighten-panel { display: flex; flex-direction: column; gap: 8px; margin-top: 8px; }
+.corner-canvas { width: 100%; height: auto; border: 1px solid var(--border-ext); border-radius: 3px; background: #23262c; touch-action: none; cursor: grab; }
+.corner-canvas:active { cursor: grabbing; }
+.fill-modes { margin-top: 2px; }
 </style>

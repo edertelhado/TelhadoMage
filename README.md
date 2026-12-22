@@ -38,7 +38,13 @@ npm run build:win     # instalador NSIS (.exe) — requer Wine no Linux, ou rode
 - **Editor** (Fabric.js) por imagem: mover, zoom, girar, filtros (P&B, sépia,
   inverter, brilho/contraste), remoção de fundo local
   (`@imgly/background-removal`, WASM na CPU — baixa o modelo na 1ª vez e depois
-  funciona offline) e figurinhas PNG/SVG com mover/redimensionar/girar.
+  funciona offline), **endireitar foto torta** (arrastar os 4 cantos sobre os
+  cantos da foto na imagem; perspectiva corrigida por homografia e fundo dos
+  cantos completado — desfocado, espelhado ou branco — sem baixar modelo),
+  **ampliação de qualidade com IA** (Real-ESRGAN
+  general-x4v3 em ONNX/WASM na CPU, 4× — modelo de 2,4 MB empacotado no app,
+  runtime baixado só no 1º uso; ver abaixo) e figurinhas PNG/SVG com
+  mover/redimensionar/girar.
   Desfazer/refazer: Ctrl+Z / Ctrl+Y.
 - **Figurinhas:** pasta `stickers` dentro da pasta de dados do usuário
   (botão "Abrir pasta" no editor). Coloque PNG/SVG lá e clique em Atualizar.
@@ -46,6 +52,47 @@ npm run build:win     # instalador NSIS (.exe) — requer Wine no Linux, ou rode
   Na caixa de impressão escolha **Tamanho real (100%)**. Cada item é
   renderizado a 300 DPI a partir do estado de edição.
 - **Idiomas:** Português (BR) e English (US), trocáveis no topo (vue-i18n).
+
+## Modelo de upscale (IA)
+
+- **Real-ESRGAN general-x4v3 (denoise 0.5)**, arquitetura SRVGGNetCompact
+  (~1,2M parâmetros, só convoluções — roda bem no WASM), escala **4×**,
+  treinado para fotos reais com ruído/compressão JPEG.
+- **Licença BSD-3-Clause** (permissiva, uso comercial OK) — texto em
+  `src/renderer/src/lib/models/LICENSE-BSD-3-Clause-Real-ESRGAN.txt`.
+  Arquivo: `realesr-general-x4v3-dn50-fp16w.onnx` (2.444.503 bytes,
+  SHA-256 `4b567d033d36027b82542ff8d519fcf842ed05c89c1d1252a9b17aadc62b9c71`),
+  conversão ONNX dos pesos oficiais de `xinntao/Real-ESRGAN` v0.2.5.0.
+- Runtime: `onnxruntime-web` 1.21.0 (MIT, já usado pelo background-removal),
+  WASM na CPU com no máximo 4 threads; o `.wasm` é baixado de CDN pinado na
+  1ª vez e fica em cache — o instalador cresce só os 2,4 MB do modelo.
+- Tetos por hardware modesto: entrada limitada a 1024px no maior lado
+  (saída 4096px, acima do necessário a 300 DPI), tiles de 256px com margem
+  de 16px, e imagens com lado > 2600px são recusadas (já estão nítidas).
+
+Descartados: Real-ESRGAN x4plus (67 MB, RRDBNet pesado para CPU), SwinIR
+(transformer, lento no WASM e treinado só para degradação bicúbica),
+Stable Diffusion x4 Upscaler (~centenas de MB, licença restritiva) e
+FSRCNN/ESPCN (KBs, mas qualidade visivelmente inferior em fotos).
+
+## Endireitar e completar o fundo
+
+Sem modelo de IA, de propósito: foto fora de esquadro é um problema de
+**geometria**, não de geração. O usuário arrasta os 4 cantos (TL/TR/BR/BL)
+sobre os cantos do objeto/foto dentro da imagem; `perspective.js` resolve a
+homografia e faz o warp inverso com amostragem bilinear. Os triângulos que
+sobram são completados sobre a imagem já endireitada: fundo **desfocado**
+da própria foto (padrão de apps de foto), **espelhado** a partir das bordas
+do conteúdo ou **branco**. Instantâneo, offline, zero download.
+
+Modelo de inpainting avaliado para uma fase futura opcional: **MI-GAN**
+(MIT código e pesos, ONNX de ~14 MB fp16 / ~28 MB fp32, ~1s por crop 512²
+no WASM, treinado em Places2) preencheria a máscara transparente que o warp
+já produz, com textura inventada em vez de espelho/blur. Descartado por ora:
+exige download+cache de dezenas de MB e pode inventar conteúdo errado em
+cantos com rosto/objeto encostando. **LaMa** (208 MB) é pesado demais.
+Modelos de difusão (Stable Diffusion inpainting/outpainting) são centenas
+de MB+ e têm licença mais restritiva — fora do perfil "leve" do app.
 
 ## Estrutura
 

@@ -1,0 +1,157 @@
+// Upscale local com IA (Real-ESRGAN general-x4v3, ONNX em WASM na CPU).
+//
+// Modelo: SRVGGNetCompact treinado para fotos reais (ruído/JPEG), pesos
+// oficiais convertidos para ONNX fp16 (2,4 MB, SHA-256 no README), licença
+// BSD-3-Clause — texto em ./models/LICENSE-BSD-3-Clause-Real-ESRGAN.txt.
+// Vem EMPACOTADO no app; só o runtime WASM do onnxruntime-web (MIT, mesma
+// versão do @imgly/background-removal) é baixado na 1ª vez, via CDN pinado,
+// e fica em cache do Chromium — mesmo padrão da remoção de fundo.
+//
+// O import do onnxruntime-web é dinâmico: o chunk pesado só carrega quando
+// a ação é usada.
+
+import modelUrl from './models/realesr-general-x4v3-dn50-fp16w.onnx?url'
+import {
+  UINT_SCALE, MAX_INPUT_SIDE, ALREADY_SHARP_SIDE, TILE_SIZE, TILE_OVERLAP,
+  scaledInputSize, planTiles
+} from './upscaleTiles.js'
+
+export { ALREADY_SHARP_SIDE }
+
+const ORT_VERSION = '1.21.0'
+const ORT_CDN = `https://cdn.jsdelivr.net/npm/onnxruntime-web@${ORT_VERSION}/dist`
+
+let sessionPromise = null
+
+async function getSession() {
+  if (!sessionPromise) {
+    sessionPromise = (async () => {
+      const ort = (await import('onnxruntime-web')).default
+      ort.env.wasm.wasmPaths = {
+        wasm: `${ORT_CDN}/ort-wasm-simd-threaded.wasm`,
+        mjs: `${ORT_CDN}/ort-wasm-simd-threaded.mjs`
+      }
+      // Teto de threads para não disputar a máquina inteira; sem
+      // SharedArrayBuffer (página não cross-origin isolated) o próprio
+      // ort cai para 1 thread sozinho.
+      ort.env.wasm.numThreads = Math.min(4, navigator.hardwareConcurrency || 1)
+      const res = await fetch(modelUrl)
+      if (!res.ok) throw new Error(`Falha ao carregar o modelo (${res.status})`)
+      const model = await res.arrayBuffer()
+      return { ort, session: await ort.InferenceSession.create(model, { executionProviders: ['wasm'] }) }
+    })()
+    // Sessão que falhou não fica cacheada: próxima tentativa refaz.
+    sessionPromise.catch(() => { sessionPromise = null })
+  }
+  return sessionPromise
+}
+
+async function decodeBitmap(blob) {
+  if (typeof createImageBitmap === 'function') {
+    try { return await createImageBitmap(blob) } catch { /* cai para <img> */ }
+  }
+  const url = URL.createObjectURL(blob)
+  try {
+    const img = new Image()
+    await new Promise((resolve, reject) => {
+      img.onload = resolve
+      img.onerror = () => reject(new Error('Não consegui ler a imagem'))
+      img.src = url
+    })
+    return img
+  } finally {
+    URL.revokeObjectURL(url)
+  }
+}
+
+function canvasOf(w, h) {
+  const c = document.createElement('canvas')
+  c.width = w
+  c.height = h
+  return c
+}
+
+// Amplia a imagem (blob) em até 4x. Progresso por tile (0–100).
+// Lança erro com code === 'ALREADY_SHARP' se a imagem já é grande o bastante
+// (ampliar exigiria reduzi-la antes, o que pioraria a impressão).
+export async function upscaleImageBlob(sourceBlob, onProgress) {
+  const bitmap = await decodeBitmap(sourceBlob)
+  const srcW = bitmap.width
+  const srcH = bitmap.height
+  if (Math.max(srcW, srcH) > ALREADY_SHARP_SIDE) {
+    const err = new Error('Imagem já está em alta resolução')
+    err.code = 'ALREADY_SHARP'
+    throw err
+  }
+
+  // Entrada limitada: teto de pixels processados pela IA nesta máquina.
+  const { w: inW, h: inH } = scaledInputSize(srcW, srcH, MAX_INPUT_SIDE)
+  const input = canvasOf(inW, inH)
+  const ictx = input.getContext('2d')
+  ictx.fillStyle = '#ffffff'
+  ictx.fillRect(0, 0, inW, inH)
+  ictx.imageSmoothingEnabled = true
+  ictx.imageSmoothingQuality = 'high'
+  ictx.drawImage(bitmap, 0, 0, inW, inH)
+
+  const { ort, session } = await getSession()
+  const inputName = session.inputNames[0]
+  const out = canvasOf(inW * UINT_SCALE, inH * UINT_SCALE)
+  const octx = out.getContext('2d')
+
+  const tiles = planTiles(inW, inH, { tile: TILE_SIZE, overlap: TILE_OVERLAP })
+  const tileCanvas = canvasOf(TILE_SIZE + TILE_OVERLAP * 2, TILE_SIZE + TILE_OVERLAP * 2)
+  const tctx = tileCanvas.getContext('2d', { willReadFrequently: true })
+
+  for (let i = 0; i < tiles.length; i++) {
+    const t = tiles[i]
+    tileCanvas.width = t.src.w
+    tileCanvas.height = t.src.h
+    tctx.fillStyle = '#ffffff'
+    tctx.fillRect(0, 0, t.src.w, t.src.h)
+    tctx.drawImage(input, t.src.x, t.src.y, t.src.w, t.src.h, 0, 0, t.src.w, t.src.h)
+    const { data } = tctx.getImageData(0, 0, t.src.w, t.src.h)
+
+    // RGBA -> NCHW float32 em 0..1
+    const n = t.src.w * t.src.h
+    const tensor = new Float32Array(n * 3)
+    for (let p = 0; p < n; p++) {
+      tensor[p] = data[p * 4] / 255
+      tensor[n + p] = data[p * 4 + 1] / 255
+      tensor[n * 2 + p] = data[p * 4 + 2] / 255
+    }
+    const feeds = { [inputName]: new ort.Tensor('float32', tensor, [1, 3, t.src.h, t.src.w]) }
+    const results = await session.run(feeds)
+    const outTensor = results[session.outputNames[0]]
+    const od = outTensor.data
+    const ow = t.src.w * UINT_SCALE
+    const oh = t.src.h * UINT_SCALE
+
+    // NCHW -> RGBA8 (o modelo pode passar um pouco de 0/1: clamp na conversão)
+    const tileOut = canvasOf(ow, oh)
+    const tileCtx = tileOut.getContext('2d')
+    const imgData = tileCtx.createImageData(ow, oh)
+    const px = ow * oh
+    const od8 = imgData.data
+    for (let p = 0; p < px; p++) {
+      od8[p * 4] = od[p] * 255
+      od8[p * 4 + 1] = od[px + p] * 255
+      od8[p * 4 + 2] = od[px * 2 + p] * 255
+      od8[p * 4 + 3] = 255
+    }
+    tileCtx.putImageData(imgData, 0, 0)
+
+    // Cola só o núcleo (descarta a margem de contexto do tile).
+    octx.drawImage(
+      tileOut,
+      t.crop.x * UINT_SCALE, t.crop.y * UINT_SCALE, t.dst.w * UINT_SCALE, t.dst.h * UINT_SCALE,
+      t.dst.x * UINT_SCALE, t.dst.y * UINT_SCALE, t.dst.w * UINT_SCALE, t.dst.h * UINT_SCALE
+    )
+    if (onProgress) onProgress(Math.round(((i + 1) / tiles.length) * 100))
+  }
+
+  const blob = await new Promise((resolve, reject) => {
+    out.toBlob((b) => (b ? resolve(b) : reject(new Error('Falha ao gerar a imagem ampliada'))), 'image/png')
+  })
+  return URL.createObjectURL(blob)
+}

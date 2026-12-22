@@ -72,16 +72,22 @@ export function buildPages({ images, mode, perPage, selectedId = null }) {
     if (left !== Infinity) remaining.set(id, left - 1)
     return id
   }
-  const anyLeft = () => images.some((i) => remaining.get(i.id) > 0)
-
+  const MAX_PAGES = 500
   const pages = []
   if (mode === 'fill-single') {
     const target = images.some((i) => i.id === selectedId) ? selectedId : images[0].id
-    const total = remaining.get(target)
-    const count = total === Infinity ? perPage : Math.min(total, perPage)
-    const page = []
-    for (let s = 0; s < perPage; s++) page.push(s < count ? take(target) : null)
-    if (page.some(Boolean)) pages.push(page)
+    // Página até esgotar as cópias da alvo (antes parava na primeira página
+    // e truncava cópias finitas maiores que uma folha). Ilimitada = 1 folha.
+    while (pages.length < MAX_PAGES) {
+      const left = remaining.get(target)
+      if (left <= 0) break
+      const n = left === Infinity ? perPage : Math.min(perPage, left)
+      const page = []
+      for (let s = 0; s < perPage; s++) page.push(s < n ? take(target) : null)
+      if (!page.some(Boolean)) break
+      pages.push(page)
+      if (left === Infinity) break
+    }
     return pages
   }
 
@@ -101,37 +107,52 @@ export function buildPages({ images, mode, perPage, selectedId = null }) {
     return pages
   }
 
-  // Páginas-alvo quando há cópias ilimitadas: as imagens finitas mandam no
-  // total (suas cópias paginadas); ilimitadas preenchem os espaços restantes.
-  // Piso: páginas suficientes para cada imagem aparecer ao menos uma vez —
-  // sem isto, com cópias ilimitadas e poucas casas por folha (ex.: foto 10x15,
-  // 2 por folha, 4 imagens) as últimas imagens nunca entravam na folha.
+  // Páginas mínimas quando há cópias ilimitadas: páginas suficientes para
+  // cada imagem aparecer ao menos uma vez — sem isto, com cópias ilimitadas
+  // e poucas casas por folha (ex.: foto 10x15, 2 por folha, 4 imagens) as
+  // últimas imagens nunca entravam na folha. No 'half' cada página só
+  // apresenta duas imagens (uma, se houver 1 casa por folha).
+  // ATENÇÃO: esse piso NÃO é teto. Com imagens finitas misturadas às
+  // ilimitadas, os slots das ilimitadas "roubam" casas das finitas e a
+  // contagem só fecha continuando até a última cópia finita sair — parar
+  // no piso truncava cópias (bug: [∞, 2] a 2/folha gerava 1 só).
   const finiteTotal = images.reduce((acc, i) => {
     const left = remaining.get(i.id)
     return acc + (left === Infinity ? 0 : left)
   }, 0)
-  const targetPages = Math.max(1, Math.ceil(finiteTotal / perPage), Math.ceil(images.length / perPage))
-  const MAX_PAGES = 500
+  const finiteLeft = () => images.reduce((acc, i) => {
+    const left = remaining.get(i.id)
+    return acc + (left === Infinity ? 0 : left)
+  }, 0)
+  const minPages = mode === 'half'
+    ? Math.max(1, Math.ceil(finiteTotal / perPage), Math.ceil(images.length / (perPage === 1 ? 1 : 2)))
+    : Math.max(1, Math.ceil(finiteTotal / perPage), Math.ceil(images.length / perPage))
 
   if (mode === 'half') {
     const half = Math.ceil(perPage / 2)
+    const step = perPage === 1 ? 1 : 2 // 1 casa/folha: a 2ª do par nunca seria sorteada
     let idx = 0
-    while (anyLeft() && pages.length < Math.min(targetPages, MAX_PAGES)) {
-      const first = images[idx % images.length].id; idx++
-      const second = images[idx % images.length].id; idx++
+    let guard = 0
+    while (pages.length < MAX_PAGES && guard++ < 10000 && (pages.length < minPages || finiteLeft() > 0)) {
+      const first = images[idx % images.length].id
+      const second = images[(idx + 1) % images.length].id
+      idx += step
       const page = []
       for (let s = 0; s < perPage; s++) {
         page.push(take(s < half ? first : second) ?? take(second) ?? take(first))
       }
+      // Página vazia = par esgotado neste ciclo; o próximo par pode ter
+      // cópias — só para se não resta mais nenhuma finita.
       if (page.some(Boolean)) pages.push(page)
-      if (!anyLeft()) break
+      else if (finiteLeft() === 0) break
     }
     return pages
   }
 
   // sequential (padrão)
   let idx = 0
-  while (anyLeft() && pages.length < Math.min(targetPages, MAX_PAGES)) {
+  let guard = 0
+  while (pages.length < MAX_PAGES && guard++ < 10000 && (pages.length < minPages || finiteLeft() > 0)) {
     const page = []
     for (let s = 0; s < perPage; s++) {
       let placed = null
@@ -143,6 +164,7 @@ export function buildPages({ images, mode, perPage, selectedId = null }) {
       page.push(placed)
     }
     if (page.some(Boolean)) pages.push(page)
+    else if (finiteLeft() === 0) break
   }
   return pages
 }

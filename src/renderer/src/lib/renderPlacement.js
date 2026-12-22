@@ -36,6 +36,8 @@ export function defaultEdit() {
     zoom: 1, offX: 0, offY: 0, rot: 0,
     filter: 'none', brightness: 0, contrast: 0,
     useBgRemoved: false, bgRemovedUrl: null,
+    useUpscaled: false, upscaledUrl: null,
+    useStraightened: false, straightenedUrl: null,
     stickers: []
   }
 }
@@ -63,7 +65,10 @@ export async function renderPlacementDataUrl({ format, image, cutOffsetMm = 0.6 
   ctx.fillStyle = '#ffffff'
   ctx.fillRect(0, 0, W, H)
 
-  const src = edit.useBgRemoved && edit.bgRemovedUrl ? edit.bgRemovedUrl : image.url
+  const src = edit.useBgRemoved && edit.bgRemovedUrl ? edit.bgRemovedUrl
+    : edit.useUpscaled && edit.upscaledUrl ? edit.upscaledUrl
+    : edit.useStraightened && edit.straightenedUrl ? edit.straightenedUrl
+    : image.url
   const main = await loadImageEl(src)
   const base = Math.max(W / main.naturalWidth, H / main.naturalHeight) * (edit.zoom || 1)
   const dw = main.naturalWidth * base
