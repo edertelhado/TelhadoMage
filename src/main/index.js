@@ -99,22 +99,14 @@ function createWindow() {
   return win
 }
 
-// WebGPU no Linux: sem a feature Vulkan o Chromium fica sem adapter
-// (requestAdapter() → null). Só `Vulkan` (NÃO o trio VulkanFromANGLE/
-// DefaultANGLEVulkan): forçar o compositor ANGLE para Vulkan derrubou o
-// processo GPU de forma intermitente nesta máquina (Mesa/RADV); só a
-// feature já expõe o adapter para o Dawn sem trocar o compositor.
-// Em sessão Wayland o Vulkan pode deixar a janela em branco em alguns
-// setups — nesse caso não ligamos e o upscale usa NCNN/WASM (fallback).
-// As flags precisam ser registradas antes do app ficar pronto.
-if (process.platform === 'linux' && process.env.XDG_SESSION_TYPE !== 'wayland') {
-  const current = app.commandLine.getSwitchValue('enable-features')
-  const merged = [...new Set([...(current ? current.split(',') : []), 'Vulkan'])]
-  app.commandLine.appendSwitch('enable-features', merged.join(','))
-  if (!app.commandLine.hasSwitch('enable-unsafe-webgpu')) {
-    app.commandLine.appendSwitch('enable-unsafe-webgpu')
-  }
-}
+// NOTA (Linux/WebGPU): ligar a feature Vulkan expõe o adapter, mas em
+// testes repetidos o processo GPU do Electron morreu de forma intermitente
+// na inicialização com ela (Mesa/RADV, "GPU process isn't usable"), com e
+// sem flags — ambiente instável após sessão pesada de Vulkan. Como no
+// Linux o caminho primário de IA é o binário NCNN nativo, NÃO ligamos
+// flags aqui: sem elas o WebGPU do renderer só não tem adapter e o
+// fallback WASM assume. Se um dia o WebGPU for prioridade no Linux,
+// revisitar com teste de estabilidade dedicado.
 
 app.whenReady().then(() => {
   ensureDirs()

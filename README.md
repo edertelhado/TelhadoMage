@@ -55,6 +55,19 @@ npm run build:win     # instalador NSIS (.exe) — requer Wine no Linux, ou rode
 
 ## Modelo de upscale (IA)
 
+**Cadeia de providers (nesta ordem, com fallback automático):**
+1. **NCNN Vulkan nativo** (Linux x64, binário oficial em `build/native/`,
+   spawnado pelo processo main): Real-ESRGAN **x4plus** (BSD-3) — medido
+   ~3,5s para 500×375→2000×1500 numa RX 6650 XT. É o caminho "pesado":
+   pior caso suportado em GPU é qualquer Vulkan 1.1+ com compute shaders
+   (na prática AMD GCN3+/Polaris em diante; Vega+ recomendado).
+2. **WebGPU** (renderer): Nomos, dezenas de ms/tile em GPU dedicada.
+3. **WASM/CPU** (renderer): Nomos, ~1,9s/tile.
+
+Fora do Linux x64 (ou sem Vulkan/binário), o nativo falha rápido e os
+providers do renderer assumem — caminho aberto para binários de outros
+SOs/GPUs no mesmo ponto (`src/main/ai/nativeUpscale.js`).
+
 - **4xNomosUni SPAN multijpg**, arquitetura SPAN (~430k parâmetros, escala
   **4×**, entrada fixa 256×256), treinado com degradação JPEG e perdas
   perceptuais — preserva textura de cabelo/tecido em vez de alisar.
@@ -67,8 +80,8 @@ npm run build:win     # instalador NSIS (.exe) — requer Wine no Linux, ou rode
   export ONNX do modelo publicado no OpenModelDB.
 - Runtime: `onnxruntime-web` 1.21.0 (MIT, já usado pelo background-removal).
   **WebGPU primeiro** (GPU integrada basta — medido ~77ms/tile 256² numa
-  AMD dedicada; no Linux o processo main liga as flags Vulkan +
-  `enable-unsafe-webgpu`, exceto em sessão Wayland) com **fallback
+  AMD dedicada; no Linux o caminho primário é o NCNN nativo abaixo e o
+  renderer cai para WASM) com **fallback
   automático para WASM/CPU** (~1,9s/tile, mesma medição). O `.wasm` do
   provider é baixado de CDN pinado na 1ª vez e fica em cache — o instalador
   cresce só os 1,7 MB do modelo. Teto de entrada de 800k px (≈30s no pior
