@@ -47,8 +47,56 @@ async function loadSessions(dir) {
   return sessions
 }
 
+// Blur de caixa separável (2 passadas ≈ gaussiana) sobre RGB planar 0..255.
+function boxBlurRgb(plane, w, h, radius) {
+  let src = plane
+  for (let pass = 0; pass < 2; pass++) {
+    const dst = new Float32Array(src.length)
+    const horizontal = pass === 0
+    for (let y = 0; y < h; y++) {
+      for (let x = 0; x < w; x++) {
+        for (let c = 0; c < 3; c++) {
+          let sum = 0
+          let cnt = 0
+          for (let k = -radius; k <= radius; k++) {
+            const xx = horizontal ? x + k : x
+            const yy = horizontal ? y : y + k
+            if (xx < 0 || xx >= w || yy < 0 || yy >= h) continue
+            sum += src[(yy * w + xx) * 3 + c]
+            cnt++
+          }
+          dst[(y * w + x) * 3 + c] = sum / cnt
+        }
+      }
+    }
+    src = dst
+  }
+  return src
+}
+
+// Fusão por frequência: frequências baixas (identidade/cor) do fiel (NCNN),
+// altas (textura) do PiSA. Reduz a "pele trocada"/olhos inventados do difusivo.
+export function blendFrequency(pisa, faithful, w, h) {
+  const plane = new Float32Array(w * h * 3)
+  for (let i = 0; i < w * h; i++) {
+    plane[i * 3] = pisa[i * 4]
+    plane[i * 3 + 1] = pisa[i * 4 + 1]
+    plane[i * 3 + 2] = pisa[i * 4 + 2]
+  }
+  const blur = boxBlurRgb(plane, w, h, 3)
+  const out = new Uint8ClampedArray(pisa.length)
+  for (let i = 0; i < w * h; i++) {
+    for (let c = 0; c < 3; c++) {
+      const hf = pisa[i * 4 + c] - blur[i * 3 + c]
+      out[i * 4 + c] = Math.max(0, Math.min(255, faithful[i * 4 + c] + hf))
+    }
+    out[i * 4 + 3] = 255
+  }
+  return out
+}
+
 // Executa o pipeline completo sobre pixels RGBA8. Retorna RGBA8 em 4x.
-export async function runPisa({ modelsDir, rgba, width, height, onProgress }) {
+export async function runPisa({ modelsDir, rgba, width, height, onProgress, faithfulRgba = null }) {
   const { enc, unet, dec } = await loadSessions(modelsDir)
   const outW = width * PISA_SCALE
   const outH = height * PISA_SCALE
@@ -130,6 +178,9 @@ export async function runPisa({ modelsDir, rgba, width, height, onProgress }) {
     }
     if (onProgress) onProgress(Math.round(((ti + 1) / tiles.length) * 100))
   }
+  if (faithfulRgba && faithfulRgba.length === out.length) {
+    return { rgba: blendFrequency(out, faithfulRgba, outW, outH), width: outW, height: outH }
+  }
   return { rgba: out, width: outW, height: outH }
 }
 
@@ -139,8 +190,9 @@ if (process.parentPort) {
     const { jobId, modelsDir, width, height } = e.data
     try {
       const rgba = new Uint8ClampedArray(e.data.rgba)
+      const faithfulRgba = e.data.faithfulRgba ? new Uint8ClampedArray(e.data.faithfulRgba) : null
       const out = await runPisa({
-        modelsDir, rgba, width, height,
+        modelsDir, rgba, width, height, faithfulRgba,
         onProgress: (pct) => process.parentPort.postMessage({ type: 'progress', jobId, pct })
       })
       process.parentPort.postMessage({ type: 'done', jobId, width: out.width, height: out.height, rgba: out.rgba.buffer })

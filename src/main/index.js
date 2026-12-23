@@ -148,7 +148,8 @@ app.whenReady().then(() => {
       const job = pisaJobs.get(msg.jobId)
       if (!job) return
       if (msg.type === 'progress') {
-        if (!job.sender.isDestroyed()) job.sender.send('ai:upscale-progress', msg.pct)
+        const mapped = Math.round((job.pctBase || 0) + msg.pct * (job.pctScale ?? 1))
+        if (!job.sender.isDestroyed()) job.sender.send('ai:upscale-progress', mapped)
       } else if (msg.type === 'done') {
         pisaJobs.delete(msg.jobId)
         job.resolve(msg)
@@ -189,10 +190,41 @@ app.whenReady().then(() => {
     for (let i = 0; i < bgra.length; i += 4) {
       rgba[i] = bgra[i + 2]; rgba[i + 1] = bgra[i + 1]; rgba[i + 2] = bgra[i]; rgba[i + 3] = 255
     }
+    // Base fiel via NCNN (mesma entrada): frequências baixas dela evitam que
+    // o difusivo troque identidade/pele/olhos. Falha aqui não bloqueia o PiSA.
+    let faithfulRgba = null
+    try {
+      const found = await findNativeBinary(nativeDirCandidates(process.resourcesPath, app.getAppPath()))
+      if (found) {
+        const png = await runNativeUpscale({
+          ...found,
+          inputBuffer: img.toPNG(),
+          onProgress: (pct) => {
+            if (!e.sender.isDestroyed()) e.sender.send('ai:upscale-progress', Math.round(pct * 0.15))
+          }
+        })
+        const fimg = nativeImage.createFromBuffer(png)
+        if (!fimg.isEmpty()) {
+          const fbgra = fimg.toBitmap()
+          const frgba = new Uint8ClampedArray(fbgra.length)
+          for (let i = 0; i < fbgra.length; i += 4) {
+            frgba[i] = fbgra[i + 2]; frgba[i + 1] = fbgra[i + 1]; frgba[i + 2] = fbgra[i]; frgba[i + 3] = 255
+          }
+          faithfulRgba = frgba
+        }
+      }
+    } catch { faithfulRgba = null }
+
     const child = getPisaWorker()
     const jobId = ++pisaJobSeq
-    const done = new Promise((resolve, reject) => pisaJobs.set(jobId, { resolve, reject, sender: e.sender }))
-    child.postMessage({ jobId, modelsDir: dir, width: w, height: h, rgba: rgba.buffer })
+    const done = new Promise((resolve, reject) => pisaJobs.set(jobId, {
+      resolve, reject, sender: e.sender,
+      pctBase: faithfulRgba ? 15 : 0, pctScale: faithfulRgba ? 0.85 : 1
+    }))
+    child.postMessage({
+      jobId, modelsDir: dir, width: w, height: h, rgba: rgba.buffer,
+      faithfulRgba: faithfulRgba ? faithfulRgba.buffer : undefined
+    })
     const msg = await done
     // createFromBitmap espera BGRA (verificado empiricamente): o worker
     // devolve RGBA, então troca R/B de volta antes de montar a imagem.
