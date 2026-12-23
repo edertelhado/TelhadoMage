@@ -1,7 +1,8 @@
-import { app, BrowserWindow, ipcMain, shell } from 'electron'
+import { app, BrowserWindow, ipcMain, shell, utilityProcess, nativeImage } from 'electron'
 import { join } from 'node:path'
 import { existsSync, mkdirSync, readFileSync, writeFileSync, readdirSync, statSync } from 'node:fs'
 import { nativeDirCandidates, findNativeBinary, runNativeUpscale } from './ai/nativeUpscale.js'
+import { PISA_MAX_LR_PIXELS } from './ai/pisaTiles.js'
 
 const STARTER_STICKERS = {
   'estrela.svg': `<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 256 256"><path fill="#FFC53D" stroke="#E8890C" stroke-width="8" stroke-linejoin="round" d="M128 14l27 63 68 7-51 46 15 67-59-34-59 34 15-67-51-46 68-7z"/></svg>`,
@@ -127,6 +128,74 @@ app.whenReady().then(() => {
         if (!e.sender.isDestroyed()) e.sender.send('ai:upscale-progress', pct)
       }
     })
+  })
+  // PiSA-SR (qualidade máxima, opcional): modelos convertidos pelo usuário
+  // em userData/models/pisa/ (ver scripts/convert-pisa.py). Roda num
+  // utilityProcess dedicado (inferência nativa síncrona não pode travar o
+  // main). Sem modelos → erro rápido e o renderer cai para NCNN/WASM.
+  let pisaProc = null
+  let pisaJobSeq = 0
+  const pisaJobs = new Map()
+  const pisaModelsDir = () => join(userDir(), 'models', 'pisa')
+  function getPisaWorker() {
+    if (pisaProc && !pisaProc.killed) return pisaProc
+    const child = utilityProcess.fork(join(__dirname, 'pisaWorker.js'), [], {
+      serviceName: 'telhadomage-pisa',
+      stdio: 'pipe'
+    })
+    child.stderr?.on('data', (d) => console.error('[pisa]', String(d).trim()))
+    child.on('message', (msg) => {
+      const job = pisaJobs.get(msg.jobId)
+      if (!job) return
+      if (msg.type === 'progress') {
+        if (!job.sender.isDestroyed()) job.sender.send('ai:upscale-progress', msg.pct)
+      } else if (msg.type === 'done') {
+        pisaJobs.delete(msg.jobId)
+        job.resolve(msg)
+      } else if (msg.type === 'error') {
+        pisaJobs.delete(msg.jobId)
+        const err = new Error(msg.message || 'PiSA falhou')
+        err.code = msg.code || 'PISA_FAIL'
+        job.reject(err)
+      }
+    })
+    const failAll = (err) => {
+      for (const job of pisaJobs.values()) job.reject(err)
+      pisaJobs.clear()
+      if (pisaProc === child) pisaProc = null
+    }
+    child.on('exit', () => failAll(new Error('Worker do PiSA encerrou')))
+    pisaProc = child
+    return pisaProc
+  }
+  ipcMain.handle('ai:upscale-pisa', async (e, buffer) => {
+    const dir = pisaModelsDir()
+    if (!existsSync(join(dir, 'pisa-unet.onnx'))) {
+      const err = new Error('Modelos do PiSA não encontrados (scripts/convert-pisa.py)')
+      err.code = 'PISA_NO_MODELS'
+      throw err
+    }
+    let img = nativeImage.createFromBuffer(Buffer.from(buffer))
+    if (img.isEmpty()) throw new Error('Não consegui ler a imagem para o PiSA')
+    const { width, height } = img.getSize()
+    const pixels = width * height
+    if (pixels > PISA_MAX_LR_PIXELS) {
+      const s = Math.sqrt(PISA_MAX_LR_PIXELS / pixels)
+      img = img.resize({ width: Math.max(1, Math.round(width * s)), height: Math.max(1, Math.round(height * s)) })
+    }
+    const { width: w, height: h } = img.getSize()
+    const bgra = img.toBitmap() // BGRA
+    const rgba = new Uint8ClampedArray(bgra.length)
+    for (let i = 0; i < bgra.length; i += 4) {
+      rgba[i] = bgra[i + 2]; rgba[i + 1] = bgra[i + 1]; rgba[i + 2] = bgra[i]; rgba[i + 3] = 255
+    }
+    const child = getPisaWorker()
+    const jobId = ++pisaJobSeq
+    const done = new Promise((resolve, reject) => pisaJobs.set(jobId, { resolve, reject, sender: e.sender }))
+    child.postMessage({ jobId, modelsDir: dir, width: w, height: h, rgba: rgba.buffer })
+    const msg = await done
+    const outImg = nativeImage.createFromBitmap(Buffer.from(msg.rgba), { width: msg.width, height: msg.height })
+    return outImg.toPNG()
   })
   ipcMain.handle('app:open-stickers-folder', async () => {
     ensureDirs()

@@ -56,6 +56,12 @@ npm run build:win     # instalador NSIS (.exe) — requer Wine no Linux, ou rode
 ## Modelo de upscale (IA)
 
 **Cadeia de providers (nesta ordem, com fallback automático):**
+0. **PiSA-SR (qualidade máxima, opcional)** — difusão de 1 passo sobre
+   SD 2.1, via `onnxruntime-node` num utilityProcess. Modelos **não** vêm
+   no instalador (~1,9 GB): você converte localmente (seção abaixo) e o
+   app lê de `models/pisa/` na pasta de dados. Sem os arquivos, este
+   provider é pulado na hora. Piso de hardware: GPU Vulkan com **4 GB de
+   VRAM** (classe RX 570) — pesos fp16 ~1,9 GB + tiles de 512².
 1. **NCNN Vulkan nativo** (Linux x64, binário oficial em `build/native/`,
    spawnado pelo processo main): Real-ESRGAN **x4plus** (BSD-3) — medido
    ~3,5s para 500×375→2000×1500 numa RX 6650 XT. É o caminho "pesado":
@@ -95,6 +101,37 @@ tiles 256² em tempo útil — >240s em teste local — e no WebGPU o kernel do
 real-world (funciona no WebGPU, mas 2,2s/tile e 65 MB para ganho visual
 marginal sobre o Nomos), Stable Diffusion x4 Upscaler (centenas de MB,
 licença restritiva) e FSRCNN/ESPCN (qualidade inferior).
+
+## Modo qualidade máxima (PiSA-SR) — conversão local dos modelos
+
+Os arquivos do PiSA-SR são grandes demais para versionar/distribuir junto
+(~1,9 GB), então você converte uma única vez na sua máquina:
+
+```bash
+# 1) ambiente (Python 3.10+)
+pip install torch --index-url https://download.pytorch.org/whl/cpu
+pip install diffusers transformers onnxscript safetensors
+
+# 2) converter (baixa os pesos da HuggingFace: unet_full do repack
+#    ndtran0101/pisa-sr-diffusers + VAE do SD 2.1 base)
+python scripts/convert-pisa.py
+```
+
+Isso gera `pisa-vae-enc.onnx`, `pisa-unet.onnx` e `pisa-vae-dec.onnx` na
+pasta de dados do app:
+
+| SO | Pasta |
+|---|---|
+| Linux | `~/.config/telhado-mage/models/pisa/` |
+| Windows | `%APPDATA%\TelhadoMage\models\pisa\` |
+| macOS | `~/Library/Application Support/TelhadoMage/models/pisa/` |
+
+Na primeira ampliação com os arquivos presentes, o app carrega as sessões
+(WebGPU se disponível, senão CPU) e segue com o pipeline normal — o botão
+"Ampliar qualidade" passa a entregar a restauração generativa; sem os
+arquivos, tudo continua como antes (NCNN/WASM). Licenças dos pesos
+originais: código PiSA-SR Apache-2.0; base SD 2.1 sob OpenRAIL-M — a
+conversão é feita por você, localmente; o projeto não redistribui os pesos.
 
 ## Completar o fundo (bordas do pin/foto)
 

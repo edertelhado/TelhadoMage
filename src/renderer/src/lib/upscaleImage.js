@@ -20,6 +20,7 @@ import {
   UINT_SCALE, MAX_INPUT_SIDE, TILE_SIZE, TILE_OVERLAP, MODEL_TILE, NATIVE_MAX_PIXELS,
   fitInputSize, planTiles, needsUpscale
 } from './upscaleTiles.js'
+import { PISA_MAX_LR_PIXELS } from '../../../main/ai/pisaTiles.js'
 
 export { needsUpscale }
 
@@ -224,10 +225,26 @@ export async function upscaleImageBlob(sourceBlob, onProgress, targetLongestPx =
     throw err
   }
 
+  const telhadoAPI = typeof window !== 'undefined' ? window.telhadoAPI : null
+
+  // 0º caminho (qualidade máxima, quando o usuário converteu os modelos):
+  // PiSA-SR via utilityProcess. Sem modelos em userData/models/pisa o main
+  // recusa na hora e seguimos para o NCNN abaixo.
+  if (telhadoAPI?.upscalePisa) {
+    try {
+      let blobToSend = sourceBlob
+      if (srcW * srcH > PISA_MAX_LR_PIXELS) {
+        const fit = fitInputSize(srcW, srcH, MAX_INPUT_SIDE, PISA_MAX_LR_PIXELS)
+        blobToSend = await canvasToPngBlob(drawScaledWhite(bitmap, fit.w, fit.h))
+      }
+      const out = await telhadoAPI.upscalePisa(await blobToSend.arrayBuffer(), onProgress)
+      return URL.createObjectURL(new Blob([out], { type: 'image/png' }))
+    } catch { /* sem modelos/falhou: continua a cadeia */ }
+  }
+
   // 1º caminho (quando disponível): binário NCNN Vulkan no processo main
   // (hoje Linux; outros SO/GPU caem para os providers abaixo). Qualquer
   // falha — sem binário, sem Vulkan, erro de spawn — segue para o renderer.
-  const telhadoAPI = typeof window !== 'undefined' ? window.telhadoAPI : null
   if (telhadoAPI?.upscaleNative) {
     try {
       let blobToSend = sourceBlob
