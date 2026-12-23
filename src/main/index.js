@@ -194,7 +194,14 @@ app.whenReady().then(() => {
     const done = new Promise((resolve, reject) => pisaJobs.set(jobId, { resolve, reject, sender: e.sender }))
     child.postMessage({ jobId, modelsDir: dir, width: w, height: h, rgba: rgba.buffer })
     const msg = await done
-    const outImg = nativeImage.createFromBitmap(Buffer.from(msg.rgba), { width: msg.width, height: msg.height })
+    // createFromBitmap espera BGRA (verificado empiricamente): o worker
+    // devolve RGBA, então troca R/B de volta antes de montar a imagem.
+    const rgbaOut = Buffer.from(msg.rgba)
+    const bgraOut = Buffer.alloc(rgbaOut.length)
+    for (let i = 0; i < rgbaOut.length; i += 4) {
+      bgraOut[i] = rgbaOut[i + 2]; bgraOut[i + 1] = rgbaOut[i + 1]; bgraOut[i + 2] = rgbaOut[i]; bgraOut[i + 3] = 255
+    }
+    const outImg = nativeImage.createFromBitmap(bgraOut, { width: msg.width, height: msg.height })
     return outImg.toPNG()
   })
   ipcMain.handle('app:open-stickers-folder', async () => {
