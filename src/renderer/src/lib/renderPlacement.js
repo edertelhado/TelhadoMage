@@ -38,7 +38,7 @@ export function defaultEdit() {
     filter: 'none', brightness: 0, contrast: 0,
     useBgRemoved: false, bgRemovedUrl: null,
     useUpscaled: false, upscaledUrl: null,
-    fillMode: 'white', fillColor: '#ffffff', fillColor2: '#999999',
+    fillMode: 'white', fillColor: '#ffffff', fillColor2: '#999999', fillRadial: 0.75,
     stickers: []
   }
 }
@@ -76,7 +76,7 @@ export async function renderPlacementDataUrl({ format, image, cutOffsetMm = 0.6 
   // descobertas mostram a foto desfocada/espelhada em vez de branco.
   if (edit.fillMode) {
     try {
-      const under = fillUnderlayCanvas(main, W, H, edit.fillMode, { color1: edit.fillColor, color2: edit.fillColor2 })
+      const under = fillUnderlayCanvas(main, W, H, edit.fillMode, { color1: edit.fillColor, color2: edit.fillColor2, radial: edit.fillRadial })
       if (under) {
         ctx.save()
         ctx.filter = cssFilterString(edit)

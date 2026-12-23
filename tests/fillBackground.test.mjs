@@ -23,13 +23,17 @@ test('cover: pin redondo usa o retângulo do molde (círculo corta depois)', () 
 })
 
 test('normalizeFill: legado white vira sólida branca; padrões e repasse', () => {
-  assert.deepEqual(normalizeFill({ fillMode: 'white' }), { mode: 'solid', color1: '#ffffff', color2: '#999999' })
-  assert.deepEqual(normalizeFill({}), { mode: 'solid', color1: '#ffffff', color2: '#999999' })
+  assert.deepEqual(normalizeFill({ fillMode: 'white' }), { mode: 'solid', color1: '#ffffff', color2: '#999999', radial: 0.75 })
+  assert.deepEqual(normalizeFill({}), { mode: 'solid', color1: '#ffffff', color2: '#999999', radial: 0.75 })
   assert.deepEqual(
     normalizeFill({ fillMode: 'linear', fillColor: '#ff0000', fillColor2: '#0000ff' }),
-    { mode: 'linear', color1: '#ff0000', color2: '#0000ff' }
+    { mode: 'linear', color1: '#ff0000', color2: '#0000ff', radial: 0.75 }
   )
   assert.equal(normalizeFill({ fillMode: 'radial' }).mode, 'radial')
+  assert.equal(normalizeFill({ fillMode: 'radial', fillRadial: 1.5 }).radial, 1.5)
+  assert.equal(normalizeFill({ fillMode: 'radial', fillRadial: 0.01 }).radial, 0.1) // clamp inferior
+  assert.equal(normalizeFill({ fillMode: 'radial', fillRadial: 99 }).radial, 2) // clamp superior
+  assert.equal(normalizeFill({}).radial, 0.75)
   assert.equal(normalizeFill({ fillMode: 'blur' }).mode, 'blur')
   assert.equal(normalizeFill({ fillMode: 'lixo' }).mode, 'solid')
 })

@@ -39,7 +39,7 @@ const edit = reactive({
   filter: 'none', brightness: 0, contrast: 0,
   useBgRemoved: false, bgRemovedUrl: null,
   useUpscaled: false, upscaledUrl: null,
-  fillMode: 'white', fillColor: '#ffffff', fillColor2: '#999999',
+  fillMode: 'white', fillColor: '#ffffff', fillColor2: '#999999', fillRadial: 0.75,
   stickers: []
 })
 
@@ -192,7 +192,7 @@ async function buildFromEdit() {
   if (edit.fillMode) {
     try {
       const mainEl = await loadImageEl(currentSrc())
-      const under = fillUnderlayCanvas(mainEl, art.w, art.h, edit.fillMode, { color1: edit.fillColor, color2: edit.fillColor2 })
+      const under = fillUnderlayCanvas(mainEl, art.w, art.h, edit.fillMode, { color1: edit.fillColor, color2: edit.fillColor2, radial: edit.fillRadial })
       if (under) {
         const uobj = await fabric.FabricImage.fromURL(under.toDataURL())
         uobj.clipPath = clipShape(art)
@@ -264,6 +264,7 @@ function extractState() {
     useUpscaled: edit.useUpscaled, upscaledUrl: edit.upscaledUrl,
     fillMode: edit.fillMode || 'white',
     fillColor: edit.fillColor || '#ffffff', fillColor2: edit.fillColor2 || '#999999',
+    fillRadial: Number.isFinite(Number(edit.fillRadial)) ? Number(edit.fillRadial) : 0.75,
     stickers
   }
 }
@@ -271,6 +272,7 @@ function extractState() {
 function syncEditFrom(state) {
   Object.assign(edit, JSON.parse(JSON.stringify(state)))
   if (edit.fillMode === 'white') edit.fillMode = 'solid' // legado → cor sólida (branco é o padrão)
+  if (!Number.isFinite(Number(edit.fillRadial))) edit.fillRadial = 0.75
 }
 
 function pushHistory() {
@@ -344,7 +346,7 @@ async function resetPhoto() {
   edit.filter = 'none'; edit.brightness = 0; edit.contrast = 0
   edit.useBgRemoved = false
   edit.useUpscaled = false
-  edit.fillMode = 'white'; edit.fillColor = '#ffffff'; edit.fillColor2 = '#999999'
+  edit.fillMode = 'white'; edit.fillColor = '#ffffff'; edit.fillColor2 = '#999999'; edit.fillRadial = 0.75
   await buildFromEdit()
   pushHistory()
 }
@@ -463,6 +465,20 @@ async function onFillModeChange() {
   pushHistory()
 }
 
+let fillRaf = null
+function onRadialInput(v) {
+  edit.fillRadial = v / 100
+  if (fillRaf !== null) return
+  fillRaf = requestAnimationFrame(() => { fillRaf = null; buildFromEdit() })
+}
+
+function onHexChange(field) {
+  const raw = String(edit[field] || '').trim().replace(/^#/, '')
+  if (/^[0-9a-fA-F]{6}$/.test(raw)) edit[field] = '#' + raw.toLowerCase()
+  else if (/^[0-9a-fA-F]{3}$/.test(raw)) edit[field] = '#' + raw.split('').map((c) => c + c).join('').toLowerCase()
+  onFillModeChange()
+}
+
 async function toggleUpscaled(use) {
   if (use && !edit.upscaledUrl) return
   edit.useUpscaled = use
@@ -563,12 +579,23 @@ onBeforeUnmount(() => {
           <div v-if="edit.fillMode === 'solid'" class="row color-row">
             <span>{{ t('editor.fillColor') }}</span>
             <el-color-picker v-model="edit.fillColor" size="small" @change="onFillModeChange" />
+            <el-input v-model="edit.fillColor" size="small" class="hex-input" @change="onHexChange('fillColor')" />
           </div>
           <div v-if="edit.fillMode === 'linear' || edit.fillMode === 'radial'" class="row color-row">
             <span>{{ t('editor.fillColorFrom') }}</span>
             <el-color-picker v-model="edit.fillColor" size="small" @change="onFillModeChange" />
+            <el-input v-model="edit.fillColor" size="small" class="hex-input" @change="onHexChange('fillColor')" />
             <span>{{ t('editor.fillColorTo') }}</span>
             <el-color-picker v-model="edit.fillColor2" size="small" @change="onFillModeChange" />
+            <el-input v-model="edit.fillColor2" size="small" class="hex-input" @change="onHexChange('fillColor2')" />
+          </div>
+          <div v-if="edit.fillMode === 'radial'" class="row color-row">
+            <span>{{ t('editor.fillRadialSize') }} {{ Math.round((edit.fillRadial ?? 0.75) * 100) }}%</span>
+            <el-slider
+              :model-value="Math.round((edit.fillRadial ?? 0.75) * 100)"
+              :min="25" :max="200" :step="5"
+              @input="onRadialInput" @change="pushHistory"
+            />
           </div>
         </section>
 
@@ -675,4 +702,6 @@ onBeforeUnmount(() => {
 .sticker-btn img { max-width: 100%; max-height: 40px; object-fit: contain; }
 .footer-hint { float: left; font-size: 12px; color: var(--text-faint); }
 .color-row { align-items: center; gap: 8px; margin-top: 8px; font-size: 12px; color: var(--text-dim); }
+.color-row .el-slider { flex: 1; }
+.hex-input { width: 92px; }
 </style>
