@@ -7,6 +7,9 @@ directories:
 files:
   - out/**
   - package.json
+extraResources:
+  - from: build/native
+    to: native
 win:
   target:
     - nsis

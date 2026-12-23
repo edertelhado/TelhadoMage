@@ -1,6 +1,7 @@
 import { app, BrowserWindow, ipcMain, shell } from 'electron'
 import { join } from 'node:path'
 import { existsSync, mkdirSync, readFileSync, writeFileSync, readdirSync, statSync } from 'node:fs'
+import { nativeDirCandidates, findNativeBinary, runNativeUpscale } from './ai/nativeUpscale.js'
 
 const STARTER_STICKERS = {
   'estrela.svg': `<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 256 256"><path fill="#FFC53D" stroke="#E8890C" stroke-width="8" stroke-linejoin="round" d="M128 14l27 63 68 7-51 46 15 67-59-34-59 34 15-67-51-46 68-7z"/></svg>`,
@@ -98,15 +99,17 @@ function createWindow() {
   return win
 }
 
-// WebGPU no Linux: sem Vulkan o Chromium/Electron fica sem adapter
-// (requestAdapter() → null) ou cai no SwiftShader (software, lentíssimo).
-// As flags precisam ser registradas antes do app ficar pronto. Em sessão
-// Wayland o Vulkan pode deixar a janela em branco em alguns setups —
-// nesse caso não ligamos e o upscale simplesmente usa o WASM (fallback).
+// WebGPU no Linux: sem a feature Vulkan o Chromium fica sem adapter
+// (requestAdapter() → null). Só `Vulkan` (NÃO o trio VulkanFromANGLE/
+// DefaultANGLEVulkan): forçar o compositor ANGLE para Vulkan derrubou o
+// processo GPU de forma intermitente nesta máquina (Mesa/RADV); só a
+// feature já expõe o adapter para o Dawn sem trocar o compositor.
+// Em sessão Wayland o Vulkan pode deixar a janela em branco em alguns
+// setups — nesse caso não ligamos e o upscale usa NCNN/WASM (fallback).
+// As flags precisam ser registradas antes do app ficar pronto.
 if (process.platform === 'linux' && process.env.XDG_SESSION_TYPE !== 'wayland') {
-  const extra = ['Vulkan', 'VulkanFromANGLE', 'DefaultANGLEVulkan']
   const current = app.commandLine.getSwitchValue('enable-features')
-  const merged = [...new Set([...(current ? current.split(',') : []), ...extra])]
+  const merged = [...new Set([...(current ? current.split(',') : []), 'Vulkan'])]
   app.commandLine.appendSwitch('enable-features', merged.join(','))
   if (!app.commandLine.hasSwitch('enable-unsafe-webgpu')) {
     app.commandLine.appendSwitch('enable-unsafe-webgpu')
@@ -119,6 +122,20 @@ app.whenReady().then(() => {
   ipcMain.handle('app:get-state', () => ({ ...readState(), stickers: listStickers(), stickersDir: stickersDir() }))
   ipcMain.handle('app:save-state', (_e, partial) => writeState(partial || {}))
   ipcMain.handle('app:list-stickers', () => (ensureDirs(), listStickers()))
+  // Upscale nativo (NCNN Vulkan, Linux): binário filho isolado. Qualquer
+  // falha aqui (SO/arquitetura/driver) é tratada no renderer com fallback
+  // para WebGPU/WASM. O caminho fica aberto p/ outros providers depois.
+  ipcMain.handle('ai:upscale-native', async (e, buffer) => {
+    const found = await findNativeBinary(nativeDirCandidates(process.resourcesPath, app.getAppPath()))
+    if (!found) throw new Error('Binário nativo de upscale não encontrado')
+    return runNativeUpscale({
+      ...found,
+      inputBuffer: Buffer.from(buffer),
+      onProgress: (pct) => {
+        if (!e.sender.isDestroyed()) e.sender.send('ai:upscale-progress', pct)
+      }
+    })
+  })
   ipcMain.handle('app:open-stickers-folder', async () => {
     ensureDirs()
     const err = await shell.openPath(stickersDir())

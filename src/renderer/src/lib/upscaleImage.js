@@ -17,7 +17,7 @@
 
 import modelUrl from './models/4x-nomosuni-span-multijpg.onnx?url'
 import {
-  UINT_SCALE, MAX_INPUT_SIDE, TILE_SIZE, TILE_OVERLAP, MODEL_TILE,
+  UINT_SCALE, MAX_INPUT_SIDE, TILE_SIZE, TILE_OVERLAP, MODEL_TILE, NATIVE_MAX_PIXELS,
   fitInputSize, planTiles, needsUpscale
 } from './upscaleTiles.js'
 
@@ -127,6 +127,23 @@ function canvasOf(w, h) {
   return c
 }
 
+function canvasToPngBlob(canvas) {
+  return new Promise((resolve, reject) => {
+    canvas.toBlob((b) => (b ? resolve(b) : reject(new Error('Falha ao preparar a imagem'))), 'image/png')
+  })
+}
+
+function drawScaledWhite(bitmap, w, h) {
+  const c = canvasOf(w, h)
+  const ctx = c.getContext('2d')
+  ctx.fillStyle = '#ffffff'
+  ctx.fillRect(0, 0, w, h)
+  ctx.imageSmoothingEnabled = true
+  ctx.imageSmoothingQuality = 'high'
+  ctx.drawImage(bitmap, 0, 0, w, h)
+  return c
+}
+
 async function runTiles(ort, session, input, inW, inH, onProgress) {
   const inputName = session.inputNames[0]
   const out = canvasOf(inW * UINT_SCALE, inH * UINT_SCALE)
@@ -205,6 +222,22 @@ export async function upscaleImageBlob(sourceBlob, onProgress, targetLongestPx =
     const err = new Error('Imagem já está em alta resolução')
     err.code = 'ALREADY_SHARP'
     throw err
+  }
+
+  // 1º caminho (quando disponível): binário NCNN Vulkan no processo main
+  // (hoje Linux; outros SO/GPU caem para os providers abaixo). Qualquer
+  // falha — sem binário, sem Vulkan, erro de spawn — segue para o renderer.
+  const telhadoAPI = typeof window !== 'undefined' ? window.telhadoAPI : null
+  if (telhadoAPI?.upscaleNative) {
+    try {
+      let blobToSend = sourceBlob
+      if (srcW * srcH > NATIVE_MAX_PIXELS) {
+        const fit = fitInputSize(srcW, srcH, MAX_INPUT_SIDE, NATIVE_MAX_PIXELS)
+        blobToSend = await canvasToPngBlob(drawScaledWhite(bitmap, fit.w, fit.h))
+      }
+      const out = await telhadoAPI.upscaleNative(await blobToSend.arrayBuffer(), onProgress)
+      return URL.createObjectURL(new Blob([out], { type: 'image/png' }))
+    } catch { /* nativo indisponível/falhou: continua no renderer */ }
   }
 
   // Entrada limitada: teto de lado e de pixels (≈30s no WASM) nesta máquina.
