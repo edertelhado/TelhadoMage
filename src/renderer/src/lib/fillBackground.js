@@ -7,7 +7,22 @@
 // offline — sem modelo. (Inpainting/outpainting com IA tipo MI-GAN é
 // outra técnica, avaliada e adiada; ver README.)
 
-export const FILL_MODES = ['blur', 'reflect', 'white']
+export const FILL_MODES = ['blur', 'reflect', 'solid', 'linear', 'radial']
+export const DEFAULT_FILL_COLOR = '#ffffff'
+export const DEFAULT_FILL_COLOR2 = '#999999'
+
+// Normaliza o estado de preenchimento salvo (inclui o legado 'white').
+// Puro — testável em Node.
+export function normalizeFill(edit = {}) {
+  let mode = edit.fillMode || 'white'
+  if (mode === 'white') mode = 'solid'
+  if (!FILL_MODES.includes(mode)) mode = 'solid'
+  return {
+    mode,
+    color1: edit.fillColor || DEFAULT_FILL_COLOR,
+    color2: edit.fillColor2 || DEFAULT_FILL_COLOR2
+  }
+}
 
 export function imgSize(img) {
   return { w: img.naturalWidth || img.width, h: img.naturalHeight || img.height }
@@ -55,13 +70,34 @@ function mirroredTiles(tile, W, H, ctx) {
   }
 }
 
-// Canvas W×H de fundo já preenchido (blur ou reflect). 'white' → null
-// (quem chama só pinta branco, como antes).
-export function fillUnderlayCanvas(img, W, H, mode) {
-  if (mode === 'white' || !mode) return null
-  const tile = coverTileCanvas(img, W, H)
+// Canvas W×H de fundo já preenchido: blur/reflect da foto, cor sólida ou
+// degradê (linear cima→baixo / radial) nas cores escolhidas.
+export function fillUnderlayCanvas(img, W, H, mode, opts = {}) {
+  const { mode: m, color1, color2 } = normalizeFill({ fillMode: mode, fillColor: opts.color1, fillColor2: opts.color2 })
   const out = canvasOf(W, H)
   const ctx = out.getContext('2d')
+  if (m === 'solid') {
+    ctx.fillStyle = color1
+    ctx.fillRect(0, 0, W, H)
+    return out
+  }
+  if (m === 'linear') {
+    const g = ctx.createLinearGradient(0, 0, 0, H)
+    g.addColorStop(0, color1)
+    g.addColorStop(1, color2)
+    ctx.fillStyle = g
+    ctx.fillRect(0, 0, W, H)
+    return out
+  }
+  if (m === 'radial') {
+    const g = ctx.createRadialGradient(W / 2, H / 2, 0, W / 2, H / 2, Math.max(W, H) * 0.75)
+    g.addColorStop(0, color1)
+    g.addColorStop(1, color2)
+    ctx.fillStyle = g
+    ctx.fillRect(0, 0, W, H)
+    return out
+  }
+  const tile = coverTileCanvas(img, W, H)
   if (mode === 'reflect') {
     ctx.fillStyle = '#ffffff'
     ctx.fillRect(0, 0, W, H)

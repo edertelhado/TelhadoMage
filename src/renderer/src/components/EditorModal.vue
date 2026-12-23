@@ -39,7 +39,7 @@ const edit = reactive({
   filter: 'none', brightness: 0, contrast: 0,
   useBgRemoved: false, bgRemovedUrl: null,
   useUpscaled: false, upscaledUrl: null,
-  fillMode: 'blur',
+  fillMode: 'white', fillColor: '#ffffff', fillColor2: '#999999',
   stickers: []
 })
 
@@ -168,7 +168,7 @@ async function buildFromEdit() {
   const art = artRect(W, H)
   canvas.clear()
   canvas.clipPath = null
-  canvas.backgroundColor = ''
+  canvas.backgroundColor = '#ffffff'
 
   const img = await fabric.FabricImage.fromURL(currentSrc())
   const iw = img.width || img.naturalWidth || 1
@@ -189,10 +189,10 @@ async function buildFromEdit() {
 
   // Fundo completado atrás da foto: o que o enquadramento não cobre mostra
   // a foto desfocada/espelhada em vez de vazio (igual à impressão).
-  if (edit.fillMode && edit.fillMode !== 'white') {
+  if (edit.fillMode) {
     try {
       const mainEl = await loadImageEl(currentSrc())
-      const under = fillUnderlayCanvas(mainEl, art.w, art.h, edit.fillMode)
+      const under = fillUnderlayCanvas(mainEl, art.w, art.h, edit.fillMode, { color1: edit.fillColor, color2: edit.fillColor2 })
       if (under) {
         const uobj = await fabric.FabricImage.fromURL(under.toDataURL())
         uobj.clipPath = clipShape(art)
@@ -262,13 +262,15 @@ function extractState() {
     filter: edit.filter, brightness: edit.brightness, contrast: edit.contrast,
     useBgRemoved: edit.useBgRemoved, bgRemovedUrl: edit.bgRemovedUrl,
     useUpscaled: edit.useUpscaled, upscaledUrl: edit.upscaledUrl,
-    fillMode: edit.fillMode || 'blur',
+    fillMode: edit.fillMode || 'white',
+    fillColor: edit.fillColor || '#ffffff', fillColor2: edit.fillColor2 || '#999999',
     stickers
   }
 }
 
 function syncEditFrom(state) {
   Object.assign(edit, JSON.parse(JSON.stringify(state)))
+  if (edit.fillMode === 'white') edit.fillMode = 'solid' // legado → cor sólida (branco é o padrão)
 }
 
 function pushHistory() {
@@ -342,7 +344,7 @@ async function resetPhoto() {
   edit.filter = 'none'; edit.brightness = 0; edit.contrast = 0
   edit.useBgRemoved = false
   edit.useUpscaled = false
-  edit.fillMode = 'blur'
+  edit.fillMode = 'white'; edit.fillColor = '#ffffff'; edit.fillColor2 = '#999999'
   await buildFromEdit()
   pushHistory()
 }
@@ -551,11 +553,23 @@ onBeforeUnmount(() => {
         <section>
           <h3>{{ t('editor.fillBg') }} <el-icon><Crop /></el-icon></h3>
           <p class="hint">{{ t('editor.fillBgHint') }}</p>
-          <el-radio-group v-model="edit.fillMode" size="small" @change="onFillModeChange">
-            <el-radio-button value="blur">{{ t('editor.fillBlur') }}</el-radio-button>
-            <el-radio-button value="reflect">{{ t('editor.fillReflect') }}</el-radio-button>
-            <el-radio-button value="white">{{ t('editor.fillWhite') }}</el-radio-button>
-          </el-radio-group>
+          <el-select v-model="edit.fillMode" size="small" class="wide-select" @change="onFillModeChange">
+            <el-option value="blur" :label="t('editor.fillBlur')" />
+            <el-option value="reflect" :label="t('editor.fillReflect')" />
+            <el-option value="solid" :label="t('editor.fillSolid')" />
+            <el-option value="linear" :label="t('editor.fillLinear')" />
+            <el-option value="radial" :label="t('editor.fillRadial')" />
+          </el-select>
+          <div v-if="edit.fillMode === 'solid'" class="row color-row">
+            <span>{{ t('editor.fillColor') }}</span>
+            <el-color-picker v-model="edit.fillColor" size="small" @change="onFillModeChange" />
+          </div>
+          <div v-if="edit.fillMode === 'linear' || edit.fillMode === 'radial'" class="row color-row">
+            <span>{{ t('editor.fillColorFrom') }}</span>
+            <el-color-picker v-model="edit.fillColor" size="small" @change="onFillModeChange" />
+            <span>{{ t('editor.fillColorTo') }}</span>
+            <el-color-picker v-model="edit.fillColor2" size="small" @change="onFillModeChange" />
+          </div>
         </section>
 
         <section>
@@ -660,4 +674,5 @@ onBeforeUnmount(() => {
 .sticker-btn:hover { border-color: var(--accent); }
 .sticker-btn img { max-width: 100%; max-height: 40px; object-fit: contain; }
 .footer-hint { float: left; font-size: 12px; color: var(--text-faint); }
+.color-row { align-items: center; gap: 8px; margin-top: 8px; font-size: 12px; color: var(--text-dim); }
 </style>

@@ -38,7 +38,7 @@ export function defaultEdit() {
     filter: 'none', brightness: 0, contrast: 0,
     useBgRemoved: false, bgRemovedUrl: null,
     useUpscaled: false, upscaledUrl: null,
-    fillMode: 'blur',
+    fillMode: 'white', fillColor: '#ffffff', fillColor2: '#999999',
     stickers: []
   }
 }
@@ -74,9 +74,9 @@ export async function renderPlacementDataUrl({ format, image, cutOffsetMm = 0.6 
   // Fundo completado: se o enquadramento (zoom/off/rotação) não cobre o
   // molde inteiro — típico do pin ao afastar pra caber a pessoa — as áreas
   // descobertas mostram a foto desfocada/espelhada em vez de branco.
-  if (edit.fillMode && edit.fillMode !== 'white') {
+  if (edit.fillMode) {
     try {
-      const under = fillUnderlayCanvas(main, W, H, edit.fillMode)
+      const under = fillUnderlayCanvas(main, W, H, edit.fillMode, { color1: edit.fillColor, color2: edit.fillColor2 })
       if (under) {
         ctx.save()
         ctx.filter = cssFilterString(edit)

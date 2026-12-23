@@ -82,9 +82,10 @@ tiles 256² em tempo útil — >240s em teste local), SwinIR real-world
 Sem modelo de IA, de propósito: quando o enquadramento não cobre o molde
 inteiro (típico do pin redondo ao afastar o zoom para caber a pessoa), as
 áreas descobertas são preenchidas com a própria foto em modo "cobrir":
-**desfocada** (padrão de apps de foto), **espelhada** nas bordas ou
-**branco**. Vale na prévia do editor e na impressão 300 DPI. Instantâneo,
-offline, zero download.
+**desfocada** (padrão de apps de foto), **espelhada** nas bordas, **cor
+sólida** (color picker — é o padrão, branco) ou **degradê** (vertical cima→
+baixo ou radial, com duas cores). Vale na prévia do editor e na impressão
+300 DPI. Instantâneo, offline, zero download.
 
 Modelo de inpainting/outpainting avaliado para fase futura opcional:
 **MI-GAN** (MIT código e pesos, ONNX de ~14 MB fp16 / ~28 MB fp32, ~1s por
