@@ -13,8 +13,6 @@ export const MAX_INPUT_SIDE = 1280
 // Teto de pixels de entrada: no WASM cada tile 256² leva ~2s (medido no
 // Electron), então ~800k px ≈ 16 tiles ≈ 30s no pior caso.
 export const MAX_INPUT_PIXELS = 800000
-// Teto do caminho nativo (NCNN Vulkan): medido ~10s/786k px numa RX 6650 XT.
-export const NATIVE_MAX_PIXELS = 1000000
 export const ALREADY_SHARP_SIDE = 2600
 // Núcleo por tile; o modelo (forma fixa) recebe MODEL_TILE×MODEL_TILE com
 // padding ao redor do tile de entrada (ver upscaleImage.js).

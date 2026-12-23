@@ -55,25 +55,6 @@ npm run build:win     # instalador NSIS (.exe) — requer Wine no Linux, ou rode
 
 ## Modelo de upscale (IA)
 
-**Cadeia de providers (nesta ordem, com fallback automático):**
-0. **PiSA-SR (qualidade máxima, opcional)** — difusão de 1 passo sobre
-   SD 2.1, via `onnxruntime-node` num utilityProcess. Modelos **não** vêm
-   no instalador (~1,9 GB): você converte localmente (seção abaixo) e o
-   app lê de `models/pisa/` na pasta de dados. Sem os arquivos, este
-   provider é pulado na hora. Piso de hardware: GPU Vulkan com **4 GB de
-   VRAM** (classe RX 570) — pesos fp16 ~1,9 GB + tiles de 512².
-1. **NCNN Vulkan nativo** (Linux x64, binário oficial em `build/native/`,
-   spawnado pelo processo main): Real-ESRGAN **x4plus** (BSD-3) — medido
-   ~3,5s para 500×375→2000×1500 numa RX 6650 XT. É o caminho "pesado":
-   pior caso suportado em GPU é qualquer Vulkan 1.1+ com compute shaders
-   (na prática AMD GCN3+/Polaris em diante; Vega+ recomendado).
-2. **WebGPU** (renderer): Nomos, dezenas de ms/tile em GPU dedicada.
-3. **WASM/CPU** (renderer): Nomos, ~1,9s/tile.
-
-Fora do Linux x64 (ou sem Vulkan/binário), o nativo falha rápido e os
-providers do renderer assumem — caminho aberto para binários de outros
-SOs/GPUs no mesmo ponto (`src/main/ai/nativeUpscale.js`).
-
 - **4xNomosUni SPAN multijpg**, arquitetura SPAN (~430k parâmetros, escala
   **4×**, entrada fixa 256×256), treinado com degradação JPEG e perdas
   perceptuais — preserva textura de cabelo/tecido em vez de alisar.
@@ -84,54 +65,17 @@ SOs/GPUs no mesmo ponto (`src/main/ai/nativeUpscale.js`).
   Arquivo: `4x-nomosuni-span-multijpg.onnx` (1.725.161 bytes, SHA-256
   `40d69000af0139f1b0fef058b187e11badcc8bf2dcb904fe0112fef289901778`),
   export ONNX do modelo publicado no OpenModelDB.
-- Runtime: `onnxruntime-web` 1.21.0 (MIT, já usado pelo background-removal).
-  **WebGPU primeiro** (GPU integrada basta — medido ~77ms/tile 256² numa
-  AMD dedicada; no Linux o caminho primário é o NCNN nativo abaixo e o
-  renderer cai para WASM) com **fallback
-  automático para WASM/CPU** (~1,9s/tile, mesma medição). O `.wasm` do
-  provider é baixado de CDN pinado na 1ª vez e fica em cache — o instalador
-  cresce só os 1,7 MB do modelo. Teto de entrada de 800k px (≈30s no pior
-  caso, fornecido pelo WASM).
+- Runtime: `onnxruntime-web` 1.21.0 (MIT, já usado pelo background-removal),
+  WASM na CPU; o `.wasm` é baixado de CDN pinado na 1ª vez e fica em cache —
+  o instalador cresce só os 1,7 MB do modelo. Medido no Electron: ~1,9s por
+  tile 256² (thread única), teto de entrada de 800k px ≈ ≤30s por imagem.
 - Consciente da impressão: o alvo é o lado do molde a 300 DPI — fonte que
   já resolve esse tamanho é recusada (ampliar degradaria a foto).
 
 Descartados: Real-ESRGAN x4plus (visual melhor, mas no WASM não concluiu
-tiles 256² em tempo útil — >240s em teste local — e no WebGPU o kernel do
-último conv falha no JSEP do ort-web 1.21 neste ambiente), SwinIR-M
-real-world (funciona no WebGPU, mas 2,2s/tile e 65 MB para ganho visual
-marginal sobre o Nomos), Stable Diffusion x4 Upscaler (centenas de MB,
-licença restritiva) e FSRCNN/ESPCN (qualidade inferior).
-
-## Modo qualidade máxima (PiSA-SR) — conversão local dos modelos
-
-Os arquivos do PiSA-SR são grandes demais para versionar/distribuir junto
-(~1,9 GB), então você converte uma única vez na sua máquina:
-
-```bash
-# 1) ambiente (Python 3.10+)
-pip install torch --index-url https://download.pytorch.org/whl/cpu
-pip install diffusers transformers onnxscript safetensors
-
-# 2) converter (baixa os pesos da HuggingFace: unet_full do repack
-#    ndtran0101/pisa-sr-diffusers + VAE do SD 2.1 base)
-python scripts/convert-pisa.py
-```
-
-Isso gera `pisa-vae-enc.onnx`, `pisa-unet.onnx` e `pisa-vae-dec.onnx` na
-pasta de dados do app:
-
-| SO | Pasta |
-|---|---|
-| Linux | `~/.config/telhado-mage/models/pisa/` |
-| Windows | `%APPDATA%\TelhadoMage\models\pisa\` |
-| macOS | `~/Library/Application Support/TelhadoMage/models/pisa/` |
-
-Na primeira ampliação com os arquivos presentes, o app carrega as sessões
-(WebGPU se disponível, senão CPU) e segue com o pipeline normal — o botão
-"Ampliar qualidade" passa a entregar a restauração generativa; sem os
-arquivos, tudo continua como antes (NCNN/WASM). Licenças dos pesos
-originais: código PiSA-SR Apache-2.0; base SD 2.1 sob OpenRAIL-M — a
-conversão é feita por você, localmente; o projeto não redistribui os pesos.
+tiles 256² em tempo útil — >240s em teste local), SwinIR real-world
+(47–122 MB, transformer lento no WASM), Stable Diffusion x4 Upscaler
+(centenas de MB, licença restritiva) e FSRCNN/ESPCN (qualidade inferior).
 
 ## Completar o fundo (bordas do pin/foto)
 
